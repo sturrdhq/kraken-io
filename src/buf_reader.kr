@@ -1,0 +1,246 @@
+import "std/fs"
+import "std/net"
+
+pub const DEFAULT_BUF_SIZE: usize = 65536
+pub const DEFAULT_MAX_LINE: usize = 16777216
+
+/// Buffered reader over any `Reader`, supporting fast line-by-line and delimiter-based streaming
+/// across chunk boundaries.
+pub struct BufReader[R: Reader] {
+    inner: R
+    buf: [u8]
+    pos: usize
+    chunk_size: usize
+    max_line_bytes: usize
+    total_read: usize
+    eof: bool
+
+    /// Wraps `inner` with the default 64 KiB read buffer.
+    pub fn new(inner: R) -> BufReader[R] {
+        return BufReader.with_capacity(inner, DEFAULT_BUF_SIZE)
+    }
+
+    /// Wraps `inner` with a custom chunk size in bytes.
+    pub fn with_capacity(inner: R, chunk_size: usize) -> BufReader[R] {
+        let cap = chunk_size.max(64)
+        let mut buf: [u8] = []
+        buf.reserve(cap)
+        return BufReader(
+            inner: inner,
+            buf: buf,
+            pos: 0,
+            chunk_size: cap,
+            max_line_bytes: DEFAULT_MAX_LINE,
+            total_read: 0,
+            eof: false,
+        )
+    }
+
+    /// Sets the safety cap for a single `read_line` / `read_until` call (default 16 MiB).
+    pub fn max_line(self, bytes: usize) -> BufReader[R] {
+        let mut next = self
+        next.max_line_bytes = bytes.max(1)
+        return next
+    }
+
+    /// Total bytes fetched from the underlying reader so far.
+    pub fn bytes_read(&self) -> usize {
+        return self.total_read
+    }
+
+    /// Number of unread bytes currently buffered in memory.
+    pub fn buffered(&self) -> usize {
+        return self.buf.len() - self.pos
+    }
+
+    /// Consumes the buffered reader and returns the underlying `Reader`.
+    pub fn into_inner(self) -> R {
+        return self.inner
+    }
+
+    fn refill(&mut self) -> usize fails str {
+        if self.eof {
+            return 0
+        }
+        if self.pos > 0 {
+            if self.pos == self.buf.len() {
+                self.buf.clear()
+                self.pos = 0
+            } else if self.pos >= self.chunk_size / 2 ||
+                self.buf.len() - self.pos < self.chunk_size / 4
+            {
+                self.buf.remove_range(0, self.pos)
+                self.pos = 0
+            }
+        }
+        let got = try self.inner.read(&mut self.buf, self.chunk_size)
+        if got == 0 {
+            self.eof = true
+        } else {
+            self.total_read += got
+        }
+        return got
+    }
+
+    /// Appends up to `max` bytes into `out` and returns how many bytes were read (`0` at EOF).
+    pub fn read(&mut self, out: &mut [u8], max: usize) -> usize fails str {
+        if max == 0 {
+            return 0
+        }
+        if self.pos == self.buf.len() {
+            let got = try self.refill()
+            if got == 0 {
+                return 0
+            }
+        }
+        let avail = self.buf.len() - self.pos
+        let take = avail.min(max)
+        out.reserve(take)
+        let mut i = 0usize
+        while i < take {
+            out.push(self.buf[self.pos + i])
+            i += 1
+        }
+        self.pos += take
+        return take
+    }
+
+    /// Reads exactly `n` bytes, failing if EOF arrives early.
+    pub fn read_exact(&mut self, n: usize) -> [u8] fails str {
+        let mut out: [u8] = []
+        out.reserve(n)
+        while out.len() < n {
+            let need = n - out.len()
+            let got = try self.read(&mut out, need)
+            if got == 0 {
+                fail f"unexpected EOF: needed {n} bytes, got {out.len()}"
+            }
+        }
+        return out
+    }
+
+    /// Reads bytes up to and including `delim` (or until EOF if not found).
+    /// Returns `none` at clean EOF with no remaining bytes.
+    pub fn read_until(&mut self, delim: u8) -> [u8]? fails str {
+        let mut out: [u8] = []
+        while true {
+            let mut i = self.pos
+            while i < self.buf.len() {
+                if self.buf[i] == delim {
+                    let count = (i - self.pos) + 1
+                    if out.len() + count > self.max_line_bytes {
+                        fail f"line exceeds max_line_bytes ({self.max_line_bytes})"
+                    }
+                    out.reserve(count)
+                    let mut k = self.pos
+                    while k <= i {
+                        out.push(self.buf[k])
+                        k += 1
+                    }
+                    self.pos = i + 1
+                    return out
+                }
+                i += 1
+            }
+
+            let rem = self.buf.len() - self.pos
+            if rem > 0 {
+                if out.len() + rem > self.max_line_bytes {
+                    fail f"line exceeds max_line_bytes ({self.max_line_bytes})"
+                }
+                out.reserve(rem)
+                let mut k = self.pos
+                while k < self.buf.len() {
+                    out.push(self.buf[k])
+                    k += 1
+                }
+                self.pos = self.buf.len()
+            }
+
+            let got = try self.refill()
+            if got == 0 {
+                if out.is_empty() {
+                    return none
+                }
+                return out
+            }
+        }
+    }
+
+    /// Reads the next UTF-8 line (stripping trailing `\n` and `\r\n`), or returns `none` at EOF.
+    /// Correctly handles multi-byte UTF-8 characters split across read chunk boundaries.
+    pub fn read_line(&mut self) -> str? fails str {
+        let mut raw = try self.read_until('\n') else { return none }
+        if !raw.is_empty() && raw[raw.len() - 1] == '\n' {
+            let _ = raw.pop()
+        }
+        if !raw.is_empty() && raw[raw.len() - 1] == '\r' {
+            let _ = raw.pop()
+        }
+        let text = raw.text() else {
+            fail str("line is not valid UTF-8")
+        }
+        return text.copy()
+    }
+
+    /// Calls `visitor(line)` for each line until EOF or until `visitor` returns `false`.
+    pub fn for_each_line(&mut self, visitor: &mut fn(&str) -> bool) fails str {
+        while true {
+            let line = try self.read_line() else { return }
+            if !visitor(&line) {
+                return
+            }
+        }
+    }
+
+    /// Reads all remaining bytes up to `max_bytes`.
+    pub fn read_all(&mut self, max_bytes: usize) -> [u8] fails str {
+        let mut out: [u8] = []
+        while true {
+            let room = max_bytes - out.len()
+            if room == 0 {
+                // Check if more data remains past the cap
+                let mut probe: [u8] = []
+                let extra = try self.read(&mut probe, 1)
+                if extra > 0 {
+                    fail f"stream exceeds limit of {max_bytes} bytes"
+                }
+                return out
+            }
+            let step = room.min(self.chunk_size)
+            let got = try self.read(&mut out, step)
+            if got == 0 {
+                return out
+            }
+        }
+    }
+
+    /// Reads all remaining bytes as UTF-8 text up to `max_bytes`.
+    pub fn read_to_string(&mut self, max_bytes: usize) -> str fails str {
+        let raw = try self.read_all(max_bytes)
+        let text = raw.text() else {
+            fail str("stream is not valid UTF-8")
+        }
+        return text.copy()
+    }
+}
+
+/// Opens a file at `path` wrapped in a 64 KiB `BufReader`.
+pub fn open_buffered(path: &str) -> BufReader[FileReader] fails str {
+    return BufReader.new(try FileReader.open(path))
+}
+
+/// Wraps an already-open `fs.File` in a 64 KiB `BufReader`.
+pub fn buffer_file(file: fs.File) -> BufReader[FileReader] {
+    return BufReader.new(FileReader.new(file))
+}
+
+/// Wraps a `net.TcpStream` in a 64 KiB `BufReader`.
+pub fn buffer_tcp_reader(stream: net.TcpStream, timeout_ms: int) -> BufReader[TcpReader] {
+    return BufReader.new(TcpReader.new(stream, timeout_ms))
+}
+
+/// Wraps a string in an in-memory `BufReader`.
+pub fn buffer_str(text: &str) -> BufReader[BytesReader] {
+    return BufReader.new(BytesReader.from_str(text))
+}

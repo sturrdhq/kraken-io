@@ -1,0 +1,51 @@
+/// Copies all bytes from `src` to `dst` in 64 KiB chunks and flushes `dst`.
+/// Returns total bytes copied.
+pub fn copy[R: Reader, W: Writer](src: &mut R, dst: &mut W) -> usize fails str {
+    let mut chunk: [u8] = []
+    chunk.reserve(DEFAULT_BUF_SIZE)
+    let mut total = 0usize
+    while true {
+        chunk.clear()
+        let got = try src.read(&mut chunk, DEFAULT_BUF_SIZE)
+        if got == 0 {
+            try dst.flush()
+            return total
+        }
+        try dst.write_all(&chunk)
+        total += got
+    }
+}
+
+/// Copies at most `max_bytes` from `src` to `dst` and flushes `dst`.
+pub fn copy_limit[R: Reader, W: Writer](
+    src: &mut R,
+    dst: &mut W,
+    max_bytes: usize,
+) -> usize fails str {
+    let mut chunk: [u8] = []
+    chunk.reserve(DEFAULT_BUF_SIZE.min(max_bytes.max(1)))
+    let mut total = 0usize
+    while total < max_bytes {
+        chunk.clear()
+        let want = (max_bytes - total).min(DEFAULT_BUF_SIZE)
+        let got = try src.read(&mut chunk, want)
+        if got == 0 {
+            break
+        }
+        try dst.write_all(&chunk)
+        total += got
+    }
+    try dst.flush()
+    return total
+}
+
+/// Streams a file line by line and counts its lines without loading the file into memory.
+pub fn count_lines(path: &str) -> int fails str {
+    let mut reader = try open_buffered(path)
+    let mut count = 0
+    while true {
+        let line = try reader.read_line() else { return count }
+        let _ = line
+        count += 1
+    }
+}

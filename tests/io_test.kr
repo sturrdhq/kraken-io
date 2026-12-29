@@ -1,0 +1,164 @@
+import "io"
+import { BufReader, BufWriter, BytesReader, BytesWriter, TcpReader, TcpWriter } from "io"
+import "std/fs"
+import "std/net"
+import "std/path"
+import "std/sync"
+
+test "BufReader reads lines across tiny chunk boundaries including CRLF and UTF-8" {
+    // Multi-byte UTF-8 ("café 🦀") intentionally forced across a 64-byte chunk boundary.
+    let mut text = str("")
+    for i in 0..20 {
+        text.push_str(&f"row-{i}: café 🦀\r\n")
+    }
+    text.push_str("final line without newline")
+
+    let mut reader = BufReader.with_capacity(BytesReader.from_str(&text), 64)
+    let mut lines: [str] = []
+    while true {
+        let line = reader.read_line() else err {
+            assert(false, f"read_line failed: {err}")
+            return
+        } else {
+            break
+        }
+        lines.push(line)
+    }
+
+    assert(lines.len() == 21)
+    assert(lines[0] == "row-0: café 🦀")
+    assert(lines[19] == "row-19: café 🦀")
+    assert(lines[20] == "final line without newline")
+    assert(reader.bytes_read() == text.len())
+}
+
+test "BufReader read_exact read_until and for_each_line early stop" {
+    let mut r = io.buffer_str("header|body|tail")
+    let head = r.read_exact(6) else _ {
+        assert(false)
+        return
+    }
+    assert((head.text() else "") == "header")
+
+    let sep = r.read_until('|') else _ {
+        assert(false)
+        return
+    } else {
+        assert(false)
+        return
+    }
+    assert((sep.text() else "") == "|")
+
+    let body = r.read_until('|') else _ {
+        assert(false)
+        return
+    } else {
+        assert(false)
+        return
+    }
+    assert((body.text() else "") == "body|")
+
+    let rest = r.read_to_string(1024) else _ {
+        assert(false)
+        return
+    }
+    assert(rest == "tail")
+
+    let mut r2 = io.buffer_str("one\ntwo\nthree\nfour\n")
+    let mut seen: [str] = []
+    r2.for_each_line(|line| {
+        seen.push(line.copy())
+        return seen.len() < 2
+    }) else _ { assert(false) }
+    assert(seen == ["one", "two"])
+}
+
+test "BufWriter coalesces small writes and streams to files cleanly" {
+    let dir = fs.make_temp_dir() else _ {
+        assert(false)
+        return
+    }
+    let file_path = path.join(&dir, "lines.log")
+
+    let mut writer = io.create_buffered(&file_path) else err {
+        fs.remove_all(&dir) else _ {}
+        assert(false, f"create_buffered failed: {err}")
+        return
+    }
+    for i in 0..5000 {
+        writer.write_line(&f"entry={i} status=200") else _ { assert(false) }
+    }
+    writer.flush() else _ { assert(false) }
+    assert(writer.buffered() == 0)
+
+    let lines = io.count_lines(&file_path) else 0
+    assert(lines == 5000)
+
+    let mut reader = io.open_buffered(&file_path) else _ {
+        fs.remove_all(&dir) else _ {}
+        assert(false)
+        return
+    }
+    let first = reader.read_line() else _ { none }
+    assert((first else "") == "entry=0 status=200")
+
+    fs.remove_all(&dir) else _ {}
+}
+
+test "copy and copy_limit stream between Reader and Writer" {
+    let mut src = BytesReader.from_str("0123456789abcdef")
+    let mut dst = BytesWriter.new()
+    let n = io.copy_limit(&mut src, &mut dst, 10) else 0
+    assert(n == 10)
+    assert((dst.to_str() else "") == "0123456789")
+
+    let mut dst2 = BytesWriter.new()
+    let n2 = io.copy(&mut src, &mut dst2) else 0
+    assert(n2 == 6)
+    assert((dst2.to_str() else "") == "abcdef")
+}
+
+test "BufReader and BufWriter work over real TCP sockets" {
+    let listener = net.TcpListener.bind("127.0.0.1", 0) else _ {
+        assert(false)
+        return
+    }
+    let port = listener.port()
+
+    let server_task = sync.spawn(|| {
+        let conn = listener.accept(5000) else _ { return }
+        let writer_stream = conn.share()
+        let mut r = BufReader.new(TcpReader.new(conn, 5000))
+        let mut w = BufWriter.new(TcpWriter.new(writer_stream, 5000))
+        while true {
+            let line = r.read_line() else _ { break } else { break }
+            w.write_line(&f"ack:{line}") else _ { break }
+            w.flush() else _ { break }
+        }
+    })
+
+    let client = net.TcpStream.connect("127.0.0.1", port, 5000) else _ {
+        assert(false)
+        return
+    }
+    let client_r = client.share()
+    let mut w = BufWriter.new(TcpWriter.new(client, 5000))
+    let mut r = BufReader.new(TcpReader.new(client_r, 5000))
+
+    w.write_line("hello") else _ { assert(false) }
+    w.write_line("world") else _ { assert(false) }
+    w.flush() else _ { assert(false) }
+
+    let a1 = r.read_line() else _ { none }
+    let a2 = r.read_line() else _ { none }
+    assert((a1 else "") == "ack:hello")
+    assert((a2 else "") == "ack:world")
+
+    let tw = w.into_inner() else _ {
+        assert(false)
+        return
+    }
+    let mut s = tw.into_inner()
+    s.shutdown_write() else _ {}
+    server_task.wait()
+}

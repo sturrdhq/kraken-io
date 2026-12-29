@@ -1,0 +1,14 @@
+/// Any byte source that can be read in chunks.
+pub trait Reader {
+    /// Appends up to `max` bytes to `buf` and returns the number of bytes read (`0` at EOF).
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str
+}
+
+/// Any byte sink that accepts sequential writes.
+pub trait Writer {
+    /// Writes all bytes of `data` to the sink.
+    fn write_all(&mut self, data: &[u8]) fails str
+
+    /// Flushes any buffered data to the underlying destination.
+    fn flush(&mut self) fails str
+}

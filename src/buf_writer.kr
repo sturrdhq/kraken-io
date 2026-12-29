@@ -1,0 +1,117 @@
+import "std/fs"
+import "std/net"
+
+/// Buffered writer over any `Writer`, coalescing many small writes into large 64 KiB flushes.
+/// Call `try writer.flush()` before dropping to ensure all buffered bytes are written.
+pub struct BufWriter[W: Writer] {
+    inner: W
+    buf: [u8]
+    capacity: usize
+    total_written: usize
+
+    /// Wraps `inner` with the default 64 KiB write buffer.
+    pub fn new(inner: W) -> BufWriter[W] {
+        return BufWriter.with_capacity(inner, DEFAULT_BUF_SIZE)
+    }
+
+    /// Wraps `inner` with a custom buffer threshold in bytes.
+    pub fn with_capacity(inner: W, capacity: usize) -> BufWriter[W] {
+        let cap = capacity.max(64)
+        let mut buf: [u8] = []
+        buf.reserve(cap)
+        return BufWriter(inner: inner, buf: buf, capacity: cap, total_written: 0)
+    }
+
+    /// Number of bytes waiting in the buffer that have not been flushed yet.
+    pub fn buffered(&self) -> usize {
+        return self.buf.len()
+    }
+
+    /// Total bytes written through this `BufWriter` (including buffered bytes).
+    pub fn bytes_written(&self) -> usize {
+        return self.total_written
+    }
+
+    /// Writes all bytes of `data`, flushing automatically whenever the buffer fills.
+    pub fn write_all(&mut self, data: &[u8]) fails str {
+        if data.is_empty() {
+            return
+        }
+        // Large write bypasses double-copy once existing buffer is flushed.
+        if data.len() >= self.capacity {
+            try self.flush()
+            try self.inner.write_all(data)
+            self.total_written += data.len()
+            return
+        }
+        if self.buf.len() + data.len() > self.capacity {
+            try self.flush()
+        }
+        for b in data {
+            self.buf.push(b)
+        }
+        self.total_written += data.len()
+        if self.buf.len() >= self.capacity {
+            try self.flush()
+        }
+    }
+
+    /// Writes UTF-8 text to the buffer.
+    pub fn write_str(&mut self, text: &str) fails str {
+        try self.write_all(text.bytes())
+    }
+
+    /// Writes UTF-8 text followed by `\n`.
+    pub fn write_line(&mut self, text: &str) fails str {
+        try self.write_all(text.bytes())
+        try self.write_byte('\n')
+    }
+
+    /// Writes a single byte to the buffer.
+    pub fn write_byte(&mut self, b: u8) fails str {
+        if self.buf.len() >= self.capacity {
+            try self.flush()
+        }
+        self.buf.push(b)
+        self.total_written += 1
+        if self.buf.len() >= self.capacity {
+            try self.flush()
+        }
+    }
+
+    /// Flushes all buffered bytes to the underlying `Writer`.
+    pub fn flush(&mut self) fails str {
+        if !self.buf.is_empty() {
+            try self.inner.write_all(&self.buf)
+            self.buf.clear()
+        }
+        try self.inner.flush()
+    }
+
+    /// Flushes all buffered bytes and returns the underlying `Writer`.
+    pub fn into_inner(self) -> W fails str {
+        let mut w = self
+        try w.flush()
+        return w.inner
+    }
+}
+
+/// Creates a file at `path` wrapped in a 64 KiB `BufWriter`.
+pub fn create_buffered(path: &str) -> BufWriter[FileWriter] fails str {
+    return BufWriter.new(try FileWriter.create(path))
+}
+
+/// Opens a file at `path` for appending wrapped in a 64 KiB `BufWriter`.
+pub fn append_buffered(path: &str) -> BufWriter[FileWriter] fails str {
+    return BufWriter.new(try FileWriter.append(path))
+}
+
+/// Wraps an already-open `fs.File` in a 64 KiB `BufWriter`.
+pub fn buffer_file_writer(file: fs.File) -> BufWriter[FileWriter] {
+    return BufWriter.new(FileWriter.new(file))
+}
+
+/// Wraps a `net.TcpStream` in a 64 KiB `BufWriter`.
+pub fn buffer_tcp_writer(stream: net.TcpStream, timeout_ms: int) -> BufWriter[TcpWriter] {
+    return BufWriter.new(TcpWriter.new(stream, timeout_ms))
+}
