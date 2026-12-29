@@ -6,7 +6,6 @@ import "std/path"
 import "std/sync"
 
 test "BufReader reads lines across tiny chunk boundaries including CRLF and UTF-8" {
-    // Multi-byte UTF-8 ("café 🦀") intentionally forced across a 64-byte chunk boundary.
     let mut text = str("")
     for i in 0..20 {
         text.push_str(&f"row-{i}: café 🦀\r\n")
@@ -30,6 +29,68 @@ test "BufReader reads lines across tiny chunk boundaries including CRLF and UTF-
     assert(lines[19] == "row-19: café 🦀")
     assert(lines[20] == "final line without newline")
     assert(reader.bytes_read() == text.len())
+}
+
+test "BufReader empty stream and blank lines" {
+    let mut empty = io.buffer_str("")
+    let first = empty.read_line() else _ {
+        assert(false)
+        return
+    }
+    assert(first.is_none())
+
+    let mut blanks = io.buffer_str("\n\r\nhello\n\n")
+    let mut out: [str] = []
+    while true {
+        let line = blanks.read_line() else _ {
+            assert(false)
+            return
+        } else { break }
+        out.push(line)
+    }
+    assert(out == ["", "", "hello", ""])
+}
+
+test "BufReader enforces max_line_bytes, read_exact EOF, read_all limit, and UTF-8 checks" {
+    // Line exceeding max_line_bytes must fail cleanly
+    let mut long_line = str("")
+    for _ in 0..200 { long_line.push('x') }
+    long_line.push('\n')
+    let mut capped = BufReader.with_capacity(BytesReader.from_str(&long_line), 64).max_line(100)
+    let mut hit_cap = false
+    let _ = capped.read_line() else err {
+        hit_cap = err.contains("max_line_bytes")
+        none
+    }
+    assert(hit_cap)
+
+    // read_exact on short stream must fail with unexpected EOF
+    let mut short = io.buffer_str("abc")
+    let mut hit_eof = false
+    let _ = short.read_exact(10) else err {
+        hit_eof = err.contains("unexpected EOF")
+        []
+    }
+    assert(hit_eof)
+
+    // read_all exceeding max_bytes must fail
+    let mut big = io.buffer_str("0123456789ABCDEF")
+    let mut hit_limit = false
+    let _ = big.read_all(8) else err {
+        hit_limit = err.contains("exceeds limit")
+        []
+    }
+    assert(hit_limit)
+
+    // Invalid UTF-8 bytes must fail read_line and read_to_string
+    let bad_bytes: [u8] = [0xffu8, 0xfeu8, '\n']
+    let mut bad_r = BufReader.new(BytesReader.new(bad_bytes))
+    let mut bad_utf8 = false
+    let _ = bad_r.read_line() else err {
+        bad_utf8 = err.contains("UTF-8")
+        none
+    }
+    assert(bad_utf8)
 }
 
 test "BufReader read_exact read_until and for_each_line early stop" {
@@ -73,26 +134,59 @@ test "BufReader read_exact read_until and for_each_line early stop" {
     assert(seen == ["one", "two"])
 }
 
-test "BufWriter coalesces small writes and streams to files cleanly" {
+test "BytesReader seek reset remaining and BufWriter boundary flushes" {
+    let mut br = BytesReader.from_str("abcdefghij")
+    assert(br.position() == 0 && br.remaining() == 10)
+    br.seek(4)
+    assert(br.position() == 4 && br.remaining() == 6)
+    let mut chunk: [u8] = []
+    let n = br.read(&mut chunk, 3) else 0
+    assert(n == 3 && (chunk.text() else "") == "efg")
+    br.reset()
+    assert(br.position() == 0 && br.remaining() == 10)
+
+    // Exact-capacity and oversized bypass writes in BufWriter
+    let mut bw = BufWriter.with_capacity(BytesWriter.new(), 64)
+    let mut s30 = str("")
+    for _ in 0..30 { s30.push('a') }
+    bw.write_str(&s30) else _ { assert(false) }
+    assert(bw.buffered() == 30)
+
+    // Large 100-byte write (> 64 cap) flushes buffer first and writes directly
+    let mut s100 = str("")
+    for _ in 0..100 { s100.push('b') }
+    bw.write_str(&s100) else _ { assert(false) }
+    assert(bw.buffered() == 0)
+    assert(bw.bytes_written() == 130)
+
+    let inner = bw.into_inner() else _ {
+        assert(false)
+        return
+    }
+    assert(inner.len() == 130)
+    assert((inner.to_str() else "").starts_with(&s30))
+}
+
+test "BufWriter coalesces 25000 small lines to disk and count_lines streams cleanly" {
     let dir = fs.make_temp_dir() else _ {
         assert(false)
         return
     }
-    let file_path = path.join(&dir, "lines.log")
+    let file_path = path.join(&dir, "large.log")
 
     let mut writer = io.create_buffered(&file_path) else err {
         fs.remove_all(&dir) else _ {}
         assert(false, f"create_buffered failed: {err}")
         return
     }
-    for i in 0..5000 {
+    for i in 0..25000 {
         writer.write_line(&f"entry={i} status=200") else _ { assert(false) }
     }
     writer.flush() else _ { assert(false) }
     assert(writer.buffered() == 0)
 
     let lines = io.count_lines(&file_path) else 0
-    assert(lines == 5000)
+    assert(lines == 25000)
 
     let mut reader = io.open_buffered(&file_path) else _ {
         fs.remove_all(&dir) else _ {}
@@ -118,7 +212,7 @@ test "copy and copy_limit stream between Reader and Writer" {
     assert((dst2.to_str() else "") == "abcdef")
 }
 
-test "BufReader and BufWriter work over real TCP sockets" {
+test "BufReader and BufWriter work over real TCP sockets with fragmented writes" {
     let listener = net.TcpListener.bind("127.0.0.1", 0) else _ {
         assert(false)
         return
@@ -128,8 +222,8 @@ test "BufReader and BufWriter work over real TCP sockets" {
     let server_task = sync.spawn(|| {
         let conn = listener.accept(5000) else _ { return }
         let writer_stream = conn.share()
-        let mut r = BufReader.new(TcpReader.new(conn, 5000))
-        let mut w = BufWriter.new(TcpWriter.new(writer_stream, 5000))
+        let mut r = BufReader.with_capacity(TcpReader.new(conn, 5000), 64)
+        let mut w = BufWriter.with_capacity(TcpWriter.new(writer_stream, 5000), 64)
         while true {
             let line = r.read_line() else _ { break } else { break }
             w.write_line(&f"ack:{line}") else _ { break }
@@ -145,14 +239,15 @@ test "BufReader and BufWriter work over real TCP sockets" {
     let mut w = BufWriter.new(TcpWriter.new(client, 5000))
     let mut r = BufReader.new(TcpReader.new(client_r, 5000))
 
-    w.write_line("hello") else _ { assert(false) }
-    w.write_line("world") else _ { assert(false) }
+    for i in 0..10 {
+        w.write_line(&f"msg-{i}") else _ { assert(false) }
+    }
     w.flush() else _ { assert(false) }
 
-    let a1 = r.read_line() else _ { none }
-    let a2 = r.read_line() else _ { none }
-    assert((a1 else "") == "ack:hello")
-    assert((a2 else "") == "ack:world")
+    for i in 0..10 {
+        let reply = r.read_line() else _ { none }
+        assert((reply else "") == f"ack:msg-{i}")
+    }
 
     let tw = w.into_inner() else _ {
         assert(false)
