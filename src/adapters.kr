@@ -3,13 +3,25 @@ import "std/net"
 import "std/tls"
 
 /// Adapts an open `fs.File` to `Reader`.
+///
+/// ```kraken
+/// import { BufReader, FileReader } from "io"
+///
+/// let file = try FileReader.open("notes.txt")
+/// let mut reader = BufReader.new(file)
+/// if let line = try reader.read_line() {
+///     print(line)
+/// }
+/// ```
 pub struct FileReader {
     file: fs.File
 
+    /// Wraps an already-open `fs.File` as a `FileReader`.
     pub fn new(file: fs.File) -> FileReader {
         return FileReader(file: file)
     }
 
+    /// Opens the file at `path` for reading.
     pub fn open(path: &str) -> FileReader fails str {
         return FileReader(file: try fs.open(path))
     }
@@ -22,21 +34,33 @@ impl Reader for FileReader {
 }
 
 /// Adapts an open `fs.File` to `Writer`.
+///
+/// ```kraken
+/// import { FileWriter, Writer } from "io"
+///
+/// let mut w = try FileWriter.create("out.txt")
+/// try w.write_all("hello\n".bytes())
+/// try w.sync()
+/// ```
 pub struct FileWriter {
     file: fs.File
 
+    /// Wraps an already-open `fs.File` as a `FileWriter`.
     pub fn new(file: fs.File) -> FileWriter {
         return FileWriter(file: file)
     }
 
+    /// Creates or truncates the file at `path` for writing.
     pub fn create(path: &str) -> FileWriter fails str {
         return FileWriter(file: try fs.create(path))
     }
 
+    /// Opens the file at `path` for appending, creating it if needed.
     pub fn append(path: &str) -> FileWriter fails str {
         return FileWriter(file: try fs.open_append(path))
     }
 
+    /// Flushes OS file buffers to disk via `fs.File.sync`.
     pub fn sync(&mut self) fails str {
         try self.file.sync()
     }
@@ -53,12 +77,15 @@ impl Writer for FileWriter {
 /// Adapts a `net.TcpStream` to `Reader` with a per-read timeout.
 pub struct TcpReader {
     stream: net.TcpStream
+    /// Per-read timeout in milliseconds.
     pub timeout_ms: int
 
+    /// Wraps `stream` with a per-read timeout of `timeout_ms` milliseconds.
     pub fn new(stream: net.TcpStream, timeout_ms: int) -> TcpReader {
         return TcpReader(stream: stream, timeout_ms: timeout_ms)
     }
 
+    /// Consumes the adapter and returns the underlying `net.TcpStream`.
     pub fn into_inner(self) -> net.TcpStream {
         return self.stream
     }
@@ -73,12 +100,15 @@ impl Reader for TcpReader {
 /// Adapts a `net.TcpStream` to `Writer` with a per-write timeout.
 pub struct TcpWriter {
     stream: net.TcpStream
+    /// Per-write timeout in milliseconds.
     pub timeout_ms: int
 
+    /// Wraps `stream` with a per-write timeout of `timeout_ms` milliseconds.
     pub fn new(stream: net.TcpStream, timeout_ms: int) -> TcpWriter {
         return TcpWriter(stream: stream, timeout_ms: timeout_ms)
     }
 
+    /// Consumes the adapter and returns the underlying `net.TcpStream`.
     pub fn into_inner(self) -> net.TcpStream {
         return self.stream
     }
@@ -95,12 +125,15 @@ impl Writer for TcpWriter {
 /// Adapts a `tls.TlsStream` to `Reader` with a per-read timeout.
 pub struct TlsReader {
     stream: tls.TlsStream
+    /// Per-read timeout in milliseconds.
     pub timeout_ms: int
 
+    /// Wraps `stream` with a per-read timeout of `timeout_ms` milliseconds.
     pub fn new(stream: tls.TlsStream, timeout_ms: int) -> TlsReader {
         return TlsReader(stream: stream, timeout_ms: timeout_ms)
     }
 
+    /// Consumes the adapter and returns the underlying `tls.TlsStream`.
     pub fn into_inner(self) -> tls.TlsStream {
         return self.stream
     }
@@ -115,12 +148,15 @@ impl Reader for TlsReader {
 /// Adapts a `tls.TlsStream` to `Writer` with a per-write timeout.
 pub struct TlsWriter {
     stream: tls.TlsStream
+    /// Per-write timeout in milliseconds.
     pub timeout_ms: int
 
+    /// Wraps `stream` with a per-write timeout of `timeout_ms` milliseconds.
     pub fn new(stream: tls.TlsStream, timeout_ms: int) -> TlsWriter {
         return TlsWriter(stream: stream, timeout_ms: timeout_ms)
     }
 
+    /// Consumes the adapter and returns the underlying `tls.TlsStream`.
     pub fn into_inner(self) -> tls.TlsStream {
         return self.stream
     }
@@ -135,14 +171,26 @@ impl Writer for TlsWriter {
 }
 
 /// In-memory byte cursor implementing `Reader`.
+///
+/// ```kraken
+/// import { BytesReader, Reader } from "io"
+///
+/// let mut r = BytesReader.from_str("abcdef")
+/// r.seek(2)
+/// let mut out: [u8] = []
+/// let _ = try r.read(&mut out, 4)
+/// print(out.text() else "") // cdef
+/// ```
 pub struct BytesReader {
     data: [u8]
     pos: usize
 
+    /// Creates a `BytesReader` over owned `data`, starting at byte `0`.
     pub fn new(data: [u8]) -> BytesReader {
         return BytesReader(data: data, pos: 0)
     }
 
+    /// Creates a `BytesReader` initialized with the UTF-8 bytes of `text`.
     pub fn from_str(text: &str) -> BytesReader {
         let mut out: [u8] = []
         out.reserve(text.len())
@@ -152,18 +200,22 @@ pub struct BytesReader {
         return BytesReader(data: out, pos: 0)
     }
 
+    /// Returns the current read offset in bytes.
     pub fn position(&self) -> usize {
         return self.pos
     }
 
+    /// Returns the number of unread bytes remaining.
     pub fn remaining(&self) -> usize {
         return self.data.len() - self.pos
     }
 
+    /// Rewinds the read cursor back to byte `0`.
     pub fn reset(&mut self) {
         self.pos = 0
     }
 
+    /// Moves the read cursor to `offset`, clamped to the buffer length.
     pub fn seek(&mut self, offset: usize) {
         self.pos = offset.min(self.data.len())
     }
@@ -188,39 +240,55 @@ impl Reader for BytesReader {
 }
 
 /// Growable in-memory byte buffer implementing `Writer`.
+///
+/// ```kraken
+/// import { BytesWriter, Writer } from "io"
+///
+/// let mut w = BytesWriter.with_capacity(64)
+/// try w.write_all("status=ok".bytes())
+/// print(try w.to_str()) // status=ok
+/// ```
 pub struct BytesWriter {
     data: [u8]
 
+    /// Creates an empty `BytesWriter`.
     pub fn new() -> BytesWriter {
         return BytesWriter(data: [])
     }
 
+    /// Creates an empty `BytesWriter` with space reserved for at least `cap` bytes.
     pub fn with_capacity(cap: usize) -> BytesWriter {
         let mut data: [u8] = []
         data.reserve(cap)
         return BytesWriter(data: data)
     }
 
+    /// Returns the number of bytes written so far.
     pub fn len(&self) -> usize {
         return self.data.len()
     }
 
+    /// Returns `true` if no bytes have been written.
     pub fn is_empty(&self) -> bool {
         return self.data.is_empty()
     }
 
+    /// Discards all written bytes while keeping allocated capacity.
     pub fn clear(&mut self) {
         self.data.clear()
     }
 
+    /// Returns a borrowed view of the written bytes.
     pub fn bytes(&self) -> &[u8] from self {
         return &self.data
     }
 
+    /// Consumes the writer and returns the accumulated byte list.
     pub fn into_bytes(self) -> [u8] {
         return self.data
     }
 
+    /// Decodes the written bytes as UTF-8 text, failing if the buffer is not valid UTF-8.
     pub fn to_str(&self) -> str fails str {
         let text = self.data.text() else {
             fail str("buffer does not contain valid UTF-8")

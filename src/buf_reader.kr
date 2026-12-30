@@ -1,11 +1,23 @@
 import "std/fs"
 import "std/net"
 
+/// Default internal buffer size in bytes (64 KiB) used by `BufReader`, `BufWriter`, and `copy`.
 pub const DEFAULT_BUF_SIZE: usize = 65536
+/// Default maximum line length in bytes (16 MiB) enforced by `BufReader.read_until_into` and line readers.
 pub const DEFAULT_MAX_LINE: usize = 16777216
 
 /// Buffered reader over any `Reader`, supporting zero-copy `peek`/`consume`, `skip_until`,
 /// buffer-reusing `read_line_into`, and chunk-boundary-safe UTF-8 line streaming.
+///
+/// ```kraken
+/// import "io"
+///
+/// let mut reader = try io.open("app.log")
+/// while true {
+///     let line = try reader.read_line() else { break }
+///     print(line)
+/// }
+/// ```
 pub struct BufReader[R: Reader] {
     inner: R
     buf: [u8]
@@ -20,7 +32,7 @@ pub struct BufReader[R: Reader] {
         return BufReader.with_capacity(inner, DEFAULT_BUF_SIZE)
     }
 
-    /// Wraps `inner` with a custom chunk size in bytes.
+    /// Wraps `inner` with a custom chunk size in bytes (minimum `64`).
     pub fn with_capacity(inner: R, chunk_size: usize) -> BufReader[R] {
         let cap = chunk_size.max(64)
         let mut buf: [u8] = []
@@ -84,6 +96,16 @@ pub struct BufReader[R: Reader] {
 
     /// Returns a zero-copy view of up to `n` upcoming unread bytes without advancing the reader.
     /// Refills from the underlying reader as needed until `n` bytes are buffered or EOF is reached.
+    ///
+    /// ```kraken
+    /// import "io"
+    ///
+    /// let mut reader = io.from_text("MAGIC:payload")
+    /// let header = try reader.peek(6)
+    /// if (header.text() else "") == "MAGIC:" {
+    ///     reader.consume(6)
+    /// }
+    /// ```
     pub fn peek(&mut self, n: usize) -> &[u8] from self fails str {
         while self.buffered() < n && !self.eof {
             let got = try self.refill()

@@ -3,6 +3,15 @@ import "std/net"
 
 /// Buffered writer over any `Writer`, coalescing many small writes into large 64 KiB flushes.
 /// Call `try writer.flush()` before dropping to ensure all buffered bytes are written.
+///
+/// ```kraken
+/// import "io"
+///
+/// let mut writer = try io.create("out.log")
+/// try writer.write_line("line one")
+/// try writer.write_line("line two")
+/// try writer.flush()
+/// ```
 pub struct BufWriter[W: Writer] {
     inner: W
     buf: [u8]
@@ -14,7 +23,7 @@ pub struct BufWriter[W: Writer] {
         return BufWriter.with_capacity(inner, DEFAULT_BUF_SIZE)
     }
 
-    /// Wraps `inner` with a custom buffer threshold in bytes.
+    /// Wraps `inner` with a custom buffer threshold in bytes (minimum `64`).
     pub fn with_capacity(inner: W, capacity: usize) -> BufWriter[W] {
         let cap = capacity.max(64)
         let mut buf: [u8] = []

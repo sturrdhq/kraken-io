@@ -1,5 +1,15 @@
 /// Copies all bytes from `src` to `dst` in 64 KiB chunks and flushes `dst`.
 /// Returns total bytes copied.
+///
+/// ```kraken
+/// import "io"
+/// import { BytesWriter } from "io"
+///
+/// let mut src = io.from_text("stream data")
+/// let mut dst = BytesWriter.new()
+/// let copied = try io.copy(&mut src, &mut dst)
+/// print(copied) // 11
+/// ```
 pub fn copy[R: Reader, W: Writer](src: &mut R, dst: &mut W) -> usize fails str {
     let mut chunk: [u8] = []
     chunk.reserve(DEFAULT_BUF_SIZE)
@@ -78,12 +88,32 @@ pub fn from_bytes(data: [u8]) -> BufReader[BytesReader] {
 }
 
 /// Creates an empty in-memory read/write/seek buffer (`Cursor`).
+///
+/// ```kraken
+/// import "io"
+/// import { SeekFrom } from "io"
+///
+/// let mut buf = io.buffer()
+/// try io.write_u16_le(&mut buf, 42u16)
+/// let _ = try buf.seek(SeekFrom.Start(0))
+/// print(try io.read_u16_le(&mut buf)) // 42
+/// ```
 pub fn buffer() -> Cursor {
     return Cursor.empty()
 }
 
 /// Streams every line of `path` into `visitor(line)` without loading the file into memory.
 /// Return `false` from `visitor` to stop early.
+///
+/// ```kraken
+/// import "io"
+///
+/// let mut errors = 0
+/// try io.lines("app.log", |line| {
+///     if line.contains("ERROR") { errors += 1 }
+///     return true
+/// })
+/// ```
 pub fn lines(path: &str, visitor: &mut fn(&str) -> bool) fails str {
     let mut reader = try open_buffered(path)
     try reader.for_each_line(visitor)
@@ -100,6 +130,12 @@ pub fn read_lines(path: &str) -> [str] fails str {
 }
 
 /// Creates `path`, writes every line in `items` followed by `\n`, and flushes.
+///
+/// ```kraken
+/// import "io"
+///
+/// try io.write_lines("notes.txt", &[str("first"), str("second")])
+/// ```
 pub fn write_lines(path: &str, items: &[str]) fails str {
     let mut writer = try create_buffered(path)
     for line in items {

@@ -1,10 +1,28 @@
 /// Any byte source that can be read in chunks.
+///
+/// ```kraken
+/// import { BytesReader, Reader } from "io"
+///
+/// let mut r = BytesReader.from_str("hello")
+/// let mut buf: [u8] = []
+/// let n = try r.read(&mut buf, 16)
+/// print(n) // 5
+/// ```
 pub trait Reader {
     /// Appends up to `max` bytes to `buf` and returns the number of bytes read (`0` at EOF).
     fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str
 }
 
 /// Any byte sink that accepts sequential writes.
+///
+/// ```kraken
+/// import { BytesWriter, Writer } from "io"
+///
+/// let mut w = BytesWriter.new()
+/// try w.write_all("hello".bytes())
+/// try w.flush()
+/// print(try w.to_str())
+/// ```
 pub trait Writer {
     /// Writes all bytes of `data` to the sink.
     fn write_all(&mut self, data: &[u8]) fails str
@@ -15,12 +33,23 @@ pub trait Writer {
 
 /// Origin for `Seek.seek`.
 pub enum SeekFrom {
+    /// Absolute byte offset from the start of the stream.
     Start(usize)
+    /// Signed byte offset relative to the current cursor position.
     Current(int)
+    /// Signed byte offset relative to the end of the stream.
     End(int)
 }
 
 /// Any stream with a repositionable byte cursor.
+///
+/// ```kraken
+/// import { Cursor, Seek, SeekFrom } from "io"
+///
+/// let mut cur = Cursor.from_str("abcdef")
+/// let pos = try cur.seek(SeekFrom.End(-2))
+/// print(pos) // 4
+/// ```
 pub trait Seek {
     /// Moves the cursor to `pos` and returns the new byte offset from the start.
     fn seek(&mut self, pos: SeekFrom) -> usize fails str

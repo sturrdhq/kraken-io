@@ -1,21 +1,33 @@
 /// Reader adapter that yields at most `limit` bytes from `inner`.
+///
+/// ```kraken
+/// import "io"
+/// import { BytesReader } from "io"
+///
+/// let mut head = io.take(BytesReader.from_str("abcdefghij"), 4)
+/// print(try io.read_text(&mut head)) // abcd
+/// ```
 pub struct LimitReader[R: Reader] {
     inner: R
     rem: usize
     max_limit: usize
 
+    /// Creates a `LimitReader` that reads at most `limit` bytes from `inner`.
     pub fn new(inner: R, limit: usize) -> LimitReader[R] {
         return LimitReader(inner: inner, rem: limit, max_limit: limit)
     }
 
+    /// Returns the number of bytes remaining before the limit is reached.
     pub fn remaining(&self) -> usize {
         return self.rem
     }
 
+    /// Returns the original byte limit configured for this reader.
     pub fn limit(&self) -> usize {
         return self.max_limit
     }
 
+    /// Consumes the adapter and returns the underlying `Reader` at its current position.
     pub fn into_inner(self) -> R {
         return self.inner
     }
@@ -39,11 +51,20 @@ pub fn take[R: Reader](reader: R, limit: usize) -> LimitReader[R] {
 }
 
 /// Reader adapter that reads all bytes from `first`, then seamlessly continues with `second`.
+///
+/// ```kraken
+/// import "io"
+/// import { BytesReader } from "io"
+///
+/// let mut combined = io.chain(BytesReader.from_str("hello "), BytesReader.from_str("world"))
+/// print(try io.read_text(&mut combined)) // hello world
+/// ```
 pub struct ChainReader[A: Reader, B: Reader] {
     first: A
     second: B
     first_done: bool
 
+    /// Creates a `ChainReader` that drains `first` to EOF and then reads from `second`.
     pub fn new(first: A, second: B) -> ChainReader[A, B] {
         return ChainReader(first: first, second: second, first_done: false)
     }
@@ -71,22 +92,36 @@ pub fn chain[A: Reader, B: Reader](first: A, second: B) -> ChainReader[A, B] {
 }
 
 /// Reader adapter that mirrors every byte read from `reader` into `writer`.
+///
+/// ```kraken
+/// import "io"
+/// import { BytesReader, BytesWriter } from "io"
+///
+/// let mut mirrored = io.tee(BytesReader.from_str("payload"), BytesWriter.new())
+/// let text = try io.read_text(&mut mirrored)
+/// let copy = mirrored.into_writer()
+/// print(text, try copy.to_str())
+/// ```
 pub struct TeeReader[R: Reader, W: Writer] {
     reader: R
     writer: W
 
+    /// Creates a `TeeReader` that forwards every byte read from `reader` to `writer`.
     pub fn new(reader: R, writer: W) -> TeeReader[R, W] {
         return TeeReader(reader: reader, writer: writer)
     }
 
+    /// Returns a borrowed reference to the destination writer.
     pub fn writer(&self) -> &W from self {
         return &self.writer
     }
 
+    /// Flushes the destination writer.
     pub fn flush_writer(&mut self) fails str {
         try self.writer.flush()
     }
 
+    /// Consumes the adapter and returns the destination writer.
     pub fn into_writer(self) -> W {
         return self.writer
     }
@@ -116,25 +151,38 @@ pub fn tee[R: Reader, W: Writer](reader: R, writer: W) -> TeeReader[R, W] {
 }
 
 /// Writer that duplicates every write and flush across a list of writers.
+///
+/// ```kraken
+/// import { BytesWriter, MultiWriter, Writer } from "io"
+///
+/// let mut mw = MultiWriter.new([BytesWriter.new(), BytesWriter.new()])
+/// try mw.write_all("broadcast".bytes())
+/// try mw.flush()
+/// ```
 pub struct MultiWriter[W: Writer] {
     writers: [W]
 
+    /// Creates a `MultiWriter` forwarding writes to every writer in `writers`.
     pub fn new(writers: [W]) -> MultiWriter[W] {
         return MultiWriter(writers: writers)
     }
 
+    /// Appends another destination `writer` to the fan-out list.
     pub fn add(&mut self from writer, writer: W) {
         self.writers.push(writer)
     }
 
+    /// Returns the number of attached destination writers.
     pub fn len(&self) -> usize {
         return self.writers.len()
     }
 
+    /// Returns `true` if no destination writers are attached.
     pub fn is_empty(&self) -> bool {
         return self.writers.is_empty()
     }
 
+    /// Consumes the `MultiWriter` and returns the list of destination writers.
     pub fn into_writers(self) -> [W] {
         return self.writers
     }
@@ -159,18 +207,30 @@ impl Writer for MultiWriter[W: Writer] {
 }
 
 /// Reader wrapper that counts the total number of bytes read.
+///
+/// ```kraken
+/// import "io"
+/// import { BytesReader } from "io"
+///
+/// let mut r = io.counting_reader(BytesReader.from_str("12345"))
+/// let _ = try io.read_all(&mut r)
+/// print(r.bytes_read()) // 5
+/// ```
 pub struct CountingReader[R: Reader] {
     inner: R
     count: usize
 
+    /// Wraps `inner` with a byte counter initialized to `0`.
     pub fn new(inner: R) -> CountingReader[R] {
         return CountingReader(inner: inner, count: 0)
     }
 
+    /// Returns the total number of bytes read through this wrapper so far.
     pub fn bytes_read(&self) -> usize {
         return self.count
     }
 
+    /// Consumes the wrapper and returns the underlying `Reader`.
     pub fn into_inner(self) -> R {
         return self.inner
     }
@@ -184,6 +244,7 @@ impl Reader for CountingReader[R: Reader] {
     }
 }
 
+/// Wraps `inner` in a `CountingReader` that tracks total bytes read.
 pub fn counting_reader[R: Reader](inner: R) -> CountingReader[R] {
     return CountingReader.new(inner)
 }
@@ -193,14 +254,17 @@ pub struct CountingWriter[W: Writer] {
     inner: W
     count: usize
 
+    /// Wraps `inner` with a byte counter initialized to `0`.
     pub fn new(inner: W) -> CountingWriter[W] {
         return CountingWriter(inner: inner, count: 0)
     }
 
+    /// Returns the total number of bytes written through this wrapper so far.
     pub fn bytes_written(&self) -> usize {
         return self.count
     }
 
+    /// Consumes the wrapper and returns the underlying `Writer`.
     pub fn into_inner(self) -> W {
         return self.inner
     }
@@ -217,6 +281,7 @@ impl Writer for CountingWriter[W: Writer] {
     }
 }
 
+/// Wraps `inner` in a `CountingWriter` that tracks total bytes written.
 pub fn counting_writer[W: Writer](inner: W) -> CountingWriter[W] {
     return CountingWriter.new(inner)
 }
@@ -225,10 +290,12 @@ pub fn counting_writer[W: Writer](inner: W) -> CountingWriter[W] {
 pub struct DiscardWriter {
     count: usize
 
+    /// Creates a new `DiscardWriter` with `0` discarded bytes.
     pub fn new() -> DiscardWriter {
         return DiscardWriter(count: 0)
     }
 
+    /// Returns the total number of bytes discarded so far.
     pub fn bytes_discarded(&self) -> usize {
         return self.count
     }
@@ -242,12 +309,14 @@ impl Writer for DiscardWriter {
     fn flush(&mut self) fails str {}
 }
 
+/// Creates a `DiscardWriter` that drops all written bytes.
 pub fn discard() -> DiscardWriter {
     return DiscardWriter.new()
 }
 
 /// Reader that is always immediately at EOF.
 pub struct EmptyReader {
+    /// Creates an `EmptyReader` that yields `0` bytes on every read.
     pub fn new() -> EmptyReader {
         return EmptyReader()
     }
@@ -259,14 +328,24 @@ impl Reader for EmptyReader {
     }
 }
 
+/// Creates an `EmptyReader` that immediately returns EOF.
 pub fn empty() -> EmptyReader {
     return EmptyReader.new()
 }
 
 /// Infinite reader that repeats a single byte value (pair with `io.take(io.repeat(b), n)`).
+///
+/// ```kraken
+/// import "io"
+///
+/// let mut zeros = io.take(io.repeat(0u8), 16)
+/// let raw = try io.read_all(&mut zeros)
+/// print(raw.len()) // 16
+/// ```
 pub struct RepeatReader {
     byte: u8
 
+    /// Creates a `RepeatReader` that endlessly yields `byte`.
     pub fn new(byte: u8) -> RepeatReader {
         return RepeatReader(byte: byte)
     }
@@ -287,6 +366,7 @@ impl Reader for RepeatReader {
     }
 }
 
+/// Creates an infinite `RepeatReader` yielding `byte`.
 pub fn repeat(byte: u8) -> RepeatReader {
     return RepeatReader.new(byte)
 }
