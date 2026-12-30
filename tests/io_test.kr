@@ -1,34 +1,310 @@
 import "io"
-import { BufReader, BufWriter, BytesReader, BytesWriter, TcpReader, TcpWriter } from "io"
+import {
+    BufReader,
+    BufWriter,
+    BytesReader,
+    BytesWriter,
+    Cursor,
+    MultiWriter,
+    Reader,
+    SeekFrom,
+    TcpReader,
+    TcpWriter,
+} from "io"
 import "std/fs"
 import "std/net"
 import "std/path"
 import "std/sync"
 
-test "BufReader reads lines across tiny chunk boundaries including CRLF and UTF-8" {
-    let mut text = str("")
-    for i in 0..20 {
-        text.push_str(&f"row-{i}: café 🦀\r\n")
-    }
-    text.push_str("final line without newline")
+/// Adversarial test reader that never returns more than `step` bytes per `read` call.
+struct TinyChunkReader {
+    data: [u8]
+    pos: usize
+    step: usize
 
-    let mut reader = BufReader.with_capacity(BytesReader.from_str(&text), 64)
+    fn from_str(text: &str, step: usize) -> TinyChunkReader {
+        let mut raw: [u8] = []
+        for b in text.bytes() { raw.push(b) }
+        return TinyChunkReader(data: raw, pos: 0, step: step)
+    }
+
+    fn from_bytes(raw: [u8], step: usize) -> TinyChunkReader {
+        return TinyChunkReader(data: raw, pos: 0, step: step)
+    }
+}
+
+impl Reader for TinyChunkReader {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        if self.pos >= self.data.len() || max == 0 {
+            return 0
+        }
+        let avail = self.data.len() - self.pos
+        let take = avail.min(max).min(self.step)
+        let mut i = 0usize
+        while i < take {
+            buf.push(self.data[self.pos + i])
+            i += 1
+        }
+        self.pos += take
+        return take
+    }
+}
+
+test "Cursor supports read, write, in-place overwrite, append, and to_str" {
+    let mut cur = Cursor.from_str("hello world")
+    assert(cur.len() == 11 && !cur.is_empty() && cur.position() == 0 && cur.remaining() == 11)
+
+    let mut head: [u8] = []
+    let n = cur.read(&mut head, 5) else 0
+    assert(n == 5 && (head.text() else "") == "hello" && cur.position() == 5)
+
+    // Seek to offset 6 and overwrite "world" -> "kraken!" (extends length by 2)
+    assert((cur.seek(SeekFrom.Start(6)) else _ { 0usize }) == 6)
+    cur.write_all("kraken!".bytes()) else _ { assert(false) }
+    assert((cur.to_str() else _ { str("") }) == "hello kraken!")
+    assert(cur.len() == 13 && cur.position() == 13 && cur.remaining() == 0)
+}
+
+test "Cursor Seek supports Start, Current, End, and rejects negative seeks" {
+    let mut cur = Cursor.from_str("0123456789")
+    assert((cur.seek(SeekFrom.End(-3)) else _ { 0usize }) == 7)
+    let mut out: [u8] = []
+    let _ = cur.read(&mut out, 3) else 0
+    assert((out.text() else "") == "789")
+
+    assert((cur.seek(SeekFrom.Current(-5)) else _ { 0usize }) == 5)
+    out.clear()
+    let _ = cur.read(&mut out, 2) else 0
+    assert((out.text() else "") == "56")
+
+    let mut neg_cur = false
+    let _ = cur.seek(SeekFrom.Current(-100)) else _ {
+        neg_cur = true
+        0usize
+    }
+    assert(neg_cur)
+
+    let mut neg_end = false
+    let _ = cur.seek(SeekFrom.End(-11)) else _ {
+        neg_end = true
+        0usize
+    }
+    assert(neg_end)
+}
+
+test "Cursor sparse seek past EOF zero-fills gap, plus truncate and clear" {
+    let mut cur = Cursor.from_str("AB")
+    assert((cur.seek(SeekFrom.Start(5)) else _ { 0usize }) == 5)
+    cur.write_all("CD".bytes()) else _ { assert(false) }
+    assert(cur.bytes() == &['A', 'B', 0u8, 0u8, 0u8, 'C', 'D'])
+
+    cur.truncate(2)
+    assert((cur.to_str() else _ { str("") }) == "AB")
+
+    cur.clear()
+    assert(cur.is_empty() && cur.position() == 0)
+}
+
+test "LimitReader (take) caps bytes read and preserves unread remainder in inner reader" {
+    let mut lim = io.take(BytesReader.from_str("abcdefghij"), 4)
+    assert(lim.limit() == 4 && lim.remaining() == 4)
+
+    let mut buf: [u8] = []
+    let n1 = lim.read(&mut buf, 10) else 0
+    assert(n1 == 4 && (buf.text() else "") == "abcd" && lim.remaining() == 0)
+    assert((lim.read(&mut buf, 10) else 99) == 0)
+
+    let mut inner = lim.into_inner()
+    let mut rest: [u8] = []
+    let n2 = inner.read(&mut rest, 10) else 0
+    assert(n2 == 6 && (rest.text() else "") == "efghij")
+
+    // Zero limit yields immediate EOF
+    let mut zero = io.take(BytesReader.from_str("xyz"), 0)
+    let mut empty: [u8] = []
+    assert((zero.read(&mut empty, 5) else 99) == 0)
+}
+
+test "ChainReader stitches two or more readers seamlessly including empty parts" {
+    let c = io.chain(
+        io.chain(BytesReader.from_str("alpha-"), io.empty()),
+        BytesReader.from_str("omega"),
+    )
+    let mut br = BufReader.new(c)
+    assert((br.read_to_string(1024) else _ { str("") }) == "alpha-omega")
+}
+
+test "TeeReader mirrors all read bytes to destination writer under tiny reads" {
+    let mut tee = io.tee(TinyChunkReader.from_str("stream-me-safely", 3), BytesWriter.new())
+    let mut got: [u8] = []
+    while true {
+        let n = tee.read(&mut got, 5) else 0
+        if n == 0 { break }
+    }
+    tee.flush_writer() else _ { assert(false) }
+    assert((got.text() else "") == "stream-me-safely")
+    let mirrored = tee.into_writer()
+    assert((mirrored.to_str() else _ { str("") }) == "stream-me-safely")
+}
+
+test "MultiWriter fans out writes and flushes to all attached writers" {
+    let mut mw = MultiWriter.new([BytesWriter.new(), BytesWriter.new()])
+    mw.add(BytesWriter.new())
+    assert(mw.len() == 3 && !mw.is_empty())
+
+    mw.write_all("hello ".bytes()) else _ { assert(false) }
+    mw.write_all("multi".bytes()) else _ { assert(false) }
+    mw.flush() else _ { assert(false) }
+
+    let writers = mw.into_writers()
+    assert(writers.len() == 3)
+    for w in &writers {
+        assert((w.to_str() else _ { str("") }) == "hello multi")
+    }
+}
+
+test "CountingReader and CountingWriter track exact byte counts across io.copy" {
+    let mut cr = io.counting_reader(BytesReader.from_str("1234567890"))
+    let mut cw = io.counting_writer(BytesWriter.new())
+    let copied = io.copy(&mut cr, &mut cw) else 0
+    assert(copied == 10 && cr.bytes_read() == 10 && cw.bytes_written() == 10)
+    assert((cw.into_inner().to_str() else _ { str("") }) == "1234567890")
+}
+
+test "DiscardWriter, EmptyReader, and RepeatReader work together cleanly" {
+    let mut src = io.take(io.repeat('Z'), 5000)
+    let mut sink = io.discard()
+    let n = io.copy(&mut src, &mut sink) else 0
+    assert(n == 5000 && sink.bytes_discarded() == 5000)
+
+    let mut e = io.empty()
+    let mut buf: [u8] = []
+    assert((e.read(&mut buf, 100) else 99) == 0 && buf.is_empty())
+}
+
+test "composed pipeline: Chain -> Tee -> Limit -> Counting -> BufReader" {
+    let chained = io.chain(
+        BytesReader.from_str("line1\nline2\n"),
+        BytesReader.from_str("line3\nline4\n"),
+    )
+    let teed = io.tee(chained, BytesWriter.new())
+    let limited = io.take(teed, 18) // covers line1\nline2\nline3\n (6*3=18)
+    let counted = io.counting_reader(limited)
+    let mut br = BufReader.with_capacity(counted, 64)
+
     let mut lines: [str] = []
     while true {
-        let line = reader.read_line() else err {
-            assert(false, f"read_line failed: {err}")
+        let l = br.read_line() else _ {
+            assert(false)
             return
-        } else {
-            break
-        }
-        lines.push(line)
+        } else { break }
+        lines.push(l)
+    }
+    assert(lines == ["line1", "line2", "line3"])
+
+    let inner_cnt = br.into_inner()
+    assert(inner_cnt.bytes_read() == 18)
+    let inner_lim = inner_cnt.into_inner()
+    assert(inner_lim.remaining() == 0)
+    let inner_tee = inner_lim.into_inner()
+    let mirrored = inner_tee.into_writer()
+    assert((mirrored.to_str() else _ { str("") }) == "line1\nline2\nline3\n")
+}
+
+test "BufReader.peek and consume look ahead across refills without losing bytes" {
+    let mut br = BufReader.with_capacity(TinyChunkReader.from_str("MAGIC:payload:END", 4), 64)
+    let p1 = br.peek(6) else _ {
+        assert(false)
+        return
+    }
+    assert((p1.text() else "") == "MAGIC:")
+    // Calling peek again returns the same bytes without advancing
+    let p2 = br.peek(6) else _ {
+        assert(false)
+        return
+    }
+    assert((p2.text() else "") == "MAGIC:")
+
+    br.consume(6)
+    let p3 = br.peek(100) else _ {
+        assert(false)
+        return
+    }
+    assert((p3.text() else "") == "payload:END")
+    br.consume(8)
+    assert((br.read_to_string(100) else _ { str("") }) == "END")
+}
+
+test "BufReader.skip_until discards records across chunk boundaries without allocation" {
+    let mut br = BufReader.with_capacity(
+        TinyChunkReader.from_str("hdr1\nhdr2\nkeep-me\ntail", 3),
+        64,
+    )
+    assert((br.skip_until('\n') else 0) == 5)
+    assert((br.skip_until('\n') else 0) == 5)
+    let kept = br.read_line() else _ { none }
+    assert((kept else "") == "keep-me")
+    // Remaining "tail" has no '\n': skip_until skips to EOF and returns 4, then 0
+    assert((br.skip_until('\n') else 0) == 4)
+    assert((br.skip_until('\n') else 99) == 0)
+}
+
+test "BufReader read_line_into and zero-alloc read_line_bytes_into stream 50,000 lines" {
+    let mut big = str("")
+    big.reserve(700000)
+    for i in 0..50000 {
+        big.push_str(&f"rec-{i}\n")
     }
 
-    assert(lines.len() == 21)
-    assert(lines[0] == "row-0: café 🦀")
-    assert(lines[19] == "row-19: café 🦀")
-    assert(lines[20] == "final line without newline")
-    assert(reader.bytes_read() == text.len())
+    // 1. Reusable byte buffer (read_line_bytes_into)
+    let mut br1 = io.buffer_str(&big)
+    let mut line_buf: [u8] = []
+    line_buf.reserve(64)
+    let mut count1 = 0
+    let mut last1 = str("")
+    while true {
+        let ok = br1.read_line_bytes_into(&mut line_buf) else _ {
+            assert(false)
+            return
+        }
+        if !ok { break }
+        if count1 == 0 {
+            assert((line_buf.text() else "") == "rec-0")
+        }
+        if count1 == 49999 {
+            last1 = (line_buf.text() else "").copy()
+        }
+        count1 += 1
+    }
+    assert(count1 == 50000 && last1 == "rec-49999")
+
+    // 2. Reusable str destination (read_line_into)
+    let mut br2 = io.buffer_str("first\r\nsecond\nthird")
+    let mut dst = str("")
+    assert(br2.read_line_into(&mut dst) else false)
+    assert(dst == "first")
+    assert(br2.read_line_into(&mut dst) else false)
+    assert(dst == "second")
+    assert(br2.read_line_into(&mut dst) else false)
+    assert(dst == "third")
+    assert(!(br2.read_line_into(&mut dst) else true))
+    assert(dst.is_empty())
+}
+
+test "BufReader handles 1-byte, 3-byte, and 7-byte tiny chunks splitting multi-byte UTF-8" {
+    let text = "line-1: café 🦀 日本語\r\nline-2: π≈3.14159 🚀\nline-3: final—end"
+    for step in [1usize, 3usize, 7usize] {
+        let mut br = BufReader.with_capacity(TinyChunkReader.from_str(text, step), 64)
+        let mut lines: [str] = []
+        while true {
+            let line = br.read_line() else err {
+                assert(false, f"step {step} failed: {err}")
+                return
+            } else { break }
+            lines.push(line)
+        }
+        assert(lines == ["line-1: café 🦀 日本語", "line-2: π≈3.14159 🚀", "line-3: final—end"])
+    }
 }
 
 test "BufReader empty stream and blank lines" {
@@ -52,7 +328,6 @@ test "BufReader empty stream and blank lines" {
 }
 
 test "BufReader enforces max_line_bytes, read_exact EOF, read_all limit, and UTF-8 checks" {
-    // Line exceeding max_line_bytes must fail cleanly
     let mut long_line = str("")
     for _ in 0..200 { long_line.push('x') }
     long_line.push('\n')
@@ -64,7 +339,6 @@ test "BufReader enforces max_line_bytes, read_exact EOF, read_all limit, and UTF
     }
     assert(hit_cap)
 
-    // read_exact on short stream must fail with unexpected EOF
     let mut short = io.buffer_str("abc")
     let mut hit_eof = false
     let _ = short.read_exact(10) else err {
@@ -73,7 +347,6 @@ test "BufReader enforces max_line_bytes, read_exact EOF, read_all limit, and UTF
     }
     assert(hit_eof)
 
-    // read_all exceeding max_bytes must fail
     let mut big = io.buffer_str("0123456789ABCDEF")
     let mut hit_limit = false
     let _ = big.read_all(8) else err {
@@ -82,7 +355,6 @@ test "BufReader enforces max_line_bytes, read_exact EOF, read_all limit, and UTF
     }
     assert(hit_limit)
 
-    // Invalid UTF-8 bytes must fail read_line and read_to_string
     let bad_bytes: [u8] = [0xffu8, 0xfeu8, '\n']
     let mut bad_r = BufReader.new(BytesReader.new(bad_bytes))
     let mut bad_utf8 = false
@@ -93,7 +365,7 @@ test "BufReader enforces max_line_bytes, read_exact EOF, read_all limit, and UTF
     assert(bad_utf8)
 }
 
-test "BufReader read_exact read_until and for_each_line early stop" {
+test "BufReader read_exact, read_until, and for_each_line early stop" {
     let mut r = io.buffer_str("header|body|tail")
     let head = r.read_exact(6) else _ {
         assert(false)
@@ -134,7 +406,19 @@ test "BufReader read_exact read_until and for_each_line early stop" {
     assert(seen == ["one", "two"])
 }
 
-test "BytesReader seek reset remaining and BufWriter boundary flushes" {
+test "BufReader implements Reader and BufWriter implements Writer for direct io.copy" {
+    let mut br = BufReader.with_capacity(BytesReader.from_str("buffered-copy-roundtrip"), 64)
+    let mut bw = BufWriter.with_capacity(BytesWriter.new(), 64)
+    let n = io.copy(&mut br, &mut bw) else 0
+    assert(n == 23 && bw.buffered() == 0)
+    let inner = bw.into_inner() else _ {
+        assert(false)
+        return
+    }
+    assert((inner.to_str() else _ { str("") }) == "buffered-copy-roundtrip")
+}
+
+test "BytesReader seek/reset/remaining and BufWriter boundary flushes" {
     let mut br = BytesReader.from_str("abcdefghij")
     assert(br.position() == 0 && br.remaining() == 10)
     br.seek(4)
@@ -145,29 +429,25 @@ test "BytesReader seek reset remaining and BufWriter boundary flushes" {
     br.reset()
     assert(br.position() == 0 && br.remaining() == 10)
 
-    // Exact-capacity and oversized bypass writes in BufWriter
     let mut bw = BufWriter.with_capacity(BytesWriter.new(), 64)
     let mut s30 = str("")
     for _ in 0..30 { s30.push('a') }
     bw.write_str(&s30) else _ { assert(false) }
     assert(bw.buffered() == 30)
 
-    // Large 100-byte write (> 64 cap) flushes buffer first and writes directly
     let mut s100 = str("")
     for _ in 0..100 { s100.push('b') }
     bw.write_str(&s100) else _ { assert(false) }
-    assert(bw.buffered() == 0)
-    assert(bw.bytes_written() == 130)
+    assert(bw.buffered() == 0 && bw.bytes_written() == 130)
 
     let inner = bw.into_inner() else _ {
         assert(false)
         return
     }
-    assert(inner.len() == 130)
-    assert((inner.to_str() else "").starts_with(&s30))
+    assert(inner.len() == 130 && (inner.to_str() else "").starts_with(&s30))
 }
 
-test "BufWriter coalesces 25000 small lines to disk and count_lines streams cleanly" {
+test "BufWriter coalesces 25,000 lines to disk, append_buffered appends, and count_lines streams cleanly" {
     let dir = fs.make_temp_dir() else _ {
         assert(false)
         return
@@ -185,17 +465,23 @@ test "BufWriter coalesces 25000 small lines to disk and count_lines streams clea
     writer.flush() else _ { assert(false) }
     assert(writer.buffered() == 0)
 
-    let lines = io.count_lines(&file_path) else 0
-    assert(lines == 25000)
+    let mut app = io.append_buffered(&file_path) else _ {
+        fs.remove_all(&dir) else _ {}
+        assert(false)
+        return
+    }
+    app.write_line("appended-1") else _ { assert(false) }
+    app.write_line("appended-2") else _ { assert(false) }
+    app.flush() else _ { assert(false) }
+
+    assert((io.count_lines(&file_path) else 0) == 25002)
 
     let mut reader = io.open_buffered(&file_path) else _ {
         fs.remove_all(&dir) else _ {}
         assert(false)
         return
     }
-    let first = reader.read_line() else _ { none }
-    assert((first else "") == "entry=0 status=200")
-
+    assert((reader.read_line() else _ { none } else "") == "entry=0 status=200")
     fs.remove_all(&dir) else _ {}
 }
 
@@ -203,16 +489,101 @@ test "copy and copy_limit stream between Reader and Writer" {
     let mut src = BytesReader.from_str("0123456789abcdef")
     let mut dst = BytesWriter.new()
     let n = io.copy_limit(&mut src, &mut dst, 10) else 0
-    assert(n == 10)
-    assert((dst.to_str() else "") == "0123456789")
+    assert(n == 10 && (dst.to_str() else "") == "0123456789")
 
     let mut dst2 = BytesWriter.new()
     let n2 = io.copy(&mut src, &mut dst2) else 0
-    assert(n2 == 6)
-    assert((dst2.to_str() else "") == "abcdef")
+    assert(n2 == 6 && (dst2.to_str() else "") == "abcdef")
 }
 
-test "BufReader and BufWriter work over real TCP sockets with fragmented writes" {
+test "binary endian I/O: u8, i8, u16, i16 big-endian and little-endian wire layout" {
+    let mut cur = Cursor.empty()
+    io.write_u8(&mut cur, 0xABu8) else _ { assert(false) }
+    io.write_i8(&mut cur, -42i8) else _ { assert(false) }
+    io.write_u16_be(&mut cur, 0x1234u16) else _ { assert(false) }
+    io.write_u16_le(&mut cur, 0x1234u16) else _ { assert(false) }
+    io.write_i16_be(&mut cur, -12345i16) else _ { assert(false) }
+    io.write_i16_le(&mut cur, -12345i16) else _ { assert(false) }
+
+    // Verify exact byte order on wire
+    let raw = cur.bytes()
+    assert(raw.len() == 10)
+    assert(raw[2] == 0x12u8 && raw[3] == 0x34u8) // u16 BE
+    assert(raw[4] == 0x34u8 && raw[5] == 0x12u8) // u16 LE
+
+    let _ = cur.seek(SeekFrom.Start(0)) else _ {
+        assert(false)
+        0usize
+    }
+    assert((io.read_u8(&mut cur) else 0u8) == 0xABu8)
+    assert((io.read_i8(&mut cur) else 0i8) == -42i8)
+    assert((io.read_u16_be(&mut cur) else 0u16) == 0x1234u16)
+    assert((io.read_u16_le(&mut cur) else 0u16) == 0x1234u16)
+    assert((io.read_i16_be(&mut cur) else 0i16) == -12345i16)
+    assert((io.read_i16_le(&mut cur) else 0i16) == -12345i16)
+}
+
+test "binary endian I/O: u32, i32 big-endian and little-endian wire layout" {
+    let mut cur = Cursor.empty()
+    io.write_u32_be(&mut cur, 0x12345678u32) else _ { assert(false) }
+    io.write_u32_le(&mut cur, 0x12345678u32) else _ { assert(false) }
+    io.write_i32_be(&mut cur, -2147483648i32) else _ { assert(false) }
+    io.write_i32_le(&mut cur, -1i32) else _ { assert(false) }
+
+    let raw = cur.bytes()
+    assert(raw[0] == 0x12u8 && raw[1] == 0x34u8 && raw[2] == 0x56u8 && raw[3] == 0x78u8)
+    assert(raw[4] == 0x78u8 && raw[5] == 0x56u8 && raw[6] == 0x34u8 && raw[7] == 0x12u8)
+
+    let _ = cur.seek(SeekFrom.Start(0)) else _ {
+        assert(false)
+        0usize
+    }
+    assert((io.read_u32_be(&mut cur) else 0u32) == 0x12345678u32)
+    assert((io.read_u32_le(&mut cur) else 0u32) == 0x12345678u32)
+    assert((io.read_i32_be(&mut cur) else 0i32) == -2147483648i32)
+    assert((io.read_i32_le(&mut cur) else 0i32) == -1i32)
+}
+
+test "binary endian I/O: u64, i64 big-endian and little-endian including max u64 and negatives" {
+    let mut cur = Cursor.empty()
+    io.write_u64_be(&mut cur, 0x0102030405060708u64) else _ { assert(false) }
+    io.write_u64_le(&mut cur, 0xffffffffffffffffu64) else _ { assert(false) }
+    io.write_i64_be(&mut cur, -9000000000000000000) else _ { assert(false) }
+    io.write_i64_le(&mut cur, -123456789012345) else _ { assert(false) }
+
+    let raw = cur.bytes()
+    assert(raw[0] == 0x01u8 && raw[7] == 0x08u8)
+
+    let _ = cur.seek(SeekFrom.Start(0)) else _ {
+        assert(false)
+        0usize
+    }
+    assert((io.read_u64_be(&mut cur) else 0u64) == 0x0102030405060708u64)
+    assert((io.read_u64_le(&mut cur) else 0u64) == 0xffffffffffffffffu64)
+    assert((io.read_i64_be(&mut cur) else 0) == -9000000000000000000)
+    assert((io.read_i64_le(&mut cur) else 0) == -123456789012345)
+}
+
+test "binary endian I/O works across 1-byte fragmented reader and fails on truncated EOF" {
+    let mut w = BytesWriter.new()
+    io.write_u64_be(&mut w, 0xDEADBEEFCAFEBABEu64) else _ { assert(false) }
+    io.write_i32_le(&mut w, -99999i32) else _ { assert(false) }
+
+    let mut frag = TinyChunkReader.from_bytes(w.into_bytes(), 1)
+    assert((io.read_u64_be(&mut frag) else 0u64) == 0xDEADBEEFCAFEBABEu64)
+    assert((io.read_i32_le(&mut frag) else 0i32) == -99999i32)
+
+    // Truncated stream (only 3 bytes available for u32) must fail
+    let mut trunc = BytesReader.new([1u8, 2u8, 3u8])
+    let mut failed = false
+    let _ = io.read_u32_be(&mut trunc) else err {
+        failed = err.contains("unexpected EOF")
+        0u32
+    }
+    assert(failed)
+}
+
+test "BufReader, BufWriter, and binary I/O stream cleanly over real TCP sockets" {
     let listener = net.TcpListener.bind("127.0.0.1", 0) else _ {
         assert(false)
         return
@@ -224,11 +595,14 @@ test "BufReader and BufWriter work over real TCP sockets with fragmented writes"
         let writer_stream = conn.share()
         let mut r = BufReader.with_capacity(TcpReader.new(conn, 5000), 64)
         let mut w = BufWriter.with_capacity(TcpWriter.new(writer_stream, 5000), 64)
-        while true {
+
+        // Read binary header (u32 BE count), then echo `count` text lines
+        let count = io.read_u32_be(&mut r) else _ { return }
+        for _ in 0..(count as int) {
             let line = r.read_line() else _ { break } else { break }
             w.write_line(&f"ack:{line}") else _ { break }
-            w.flush() else _ { break }
         }
+        w.flush() else _ {}
     })
 
     let client = net.TcpStream.connect("127.0.0.1", port, 5000) else _ {
@@ -239,6 +613,7 @@ test "BufReader and BufWriter work over real TCP sockets with fragmented writes"
     let mut w = BufWriter.new(TcpWriter.new(client, 5000))
     let mut r = BufReader.new(TcpReader.new(client_r, 5000))
 
+    io.write_u32_be(&mut w, 10u32) else _ { assert(false) }
     for i in 0..10 {
         w.write_line(&f"msg-{i}") else _ { assert(false) }
     }
@@ -256,4 +631,45 @@ test "BufReader and BufWriter work over real TCP sockets with fragmented writes"
     let mut s = tw.into_inner()
     s.shutdown_write() else _ {}
     server_task.wait()
+}
+
+test "everyday API: io.write_lines, io.lines, io.read_lines, io.open, io.from_text, io.buffer, io.read_text" {
+    let dir = fs.make_temp_dir() else _ {
+        assert(false)
+        return
+    }
+    let file_path = path.join(&dir, "notes.txt")
+
+    io.write_lines(&file_path, &[str("INFO boot"), str("ERROR disk"), str("INFO ok")]) else err {
+        fs.remove_all(&dir) else _ {}
+        assert(false, f"write_lines failed: {err}")
+        return
+    }
+
+    let mut err_count = 0
+    io.lines(&file_path, |line| {
+        if line.contains("ERROR") { err_count += 1 }
+        return true
+    }) else _ { assert(false) }
+    assert(err_count == 1)
+
+    let all = io.read_lines(&file_path) else _ { [] }
+    assert(all == ["INFO boot", "ERROR disk", "INFO ok"])
+
+    let mut f = io.open(&file_path) else _ {
+        fs.remove_all(&dir) else _ {}
+        assert(false)
+        return
+    }
+    assert((f.read_line() else _ { none } else "") == "INFO boot")
+
+    let mut src = io.from_text("hello kraken")
+    assert((io.read_text(&mut src) else _ { str("") }) == "hello kraken")
+
+    let mut buf = io.buffer()
+    io.write_u32_be(&mut buf, 99u32) else _ { assert(false) }
+    let _ = buf.seek(SeekFrom.Start(0)) else 0usize
+    assert((io.read_u32_be(&mut buf) else 0u32) == 99u32)
+
+    fs.remove_all(&dir) else _ {}
 }

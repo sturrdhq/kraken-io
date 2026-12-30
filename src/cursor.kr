@@ -1,0 +1,130 @@
+/// In-memory read/write/seek byte buffer supporting random-access overwrites,
+/// zero-filled sparse seeks past EOF, and truncation (similar to Rust `std::io::Cursor`).
+pub struct Cursor {
+    data: [u8]
+    pos: usize
+
+    pub fn new(data: [u8]) -> Cursor {
+        return Cursor(data: data, pos: 0)
+    }
+
+    pub fn empty() -> Cursor {
+        return Cursor(data: [], pos: 0)
+    }
+
+    pub fn from_str(text: &str) -> Cursor {
+        let mut out: [u8] = []
+        out.reserve(text.len())
+        for b in text.bytes() { out.push(b) }
+        return Cursor(data: out, pos: 0)
+    }
+
+    pub fn position(&self) -> usize {
+        return self.pos
+    }
+
+    pub fn set_position(&mut self, pos: usize) {
+        self.pos = pos
+    }
+
+    pub fn len(&self) -> usize {
+        return self.data.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        return self.data.is_empty()
+    }
+
+    pub fn remaining(&self) -> usize {
+        return self.pos < self.data.len() ? self.data.len() - self.pos : 0
+    }
+
+    pub fn bytes(&self) -> &[u8] from self {
+        return &self.data
+    }
+
+    pub fn into_inner(self) -> [u8] {
+        return self.data
+    }
+
+    pub fn to_str(&self) -> str fails str {
+        let t = self.data.text() else {
+            fail str("cursor does not contain valid UTF-8")
+        }
+        return t.copy()
+    }
+
+    pub fn truncate(&mut self, new_len: usize) {
+        if new_len < self.data.len() {
+            self.data.truncate(new_len)
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.data.clear()
+        self.pos = 0
+    }
+}
+
+impl Reader for Cursor {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        if self.pos >= self.data.len() || max == 0 {
+            return 0
+        }
+        let avail = self.data.len() - self.pos
+        let take = avail.min(max)
+        buf.reserve(take)
+        let mut i = 0usize
+        while i < take {
+            buf.push(self.data[self.pos + i])
+            i += 1
+        }
+        self.pos += take
+        return take
+    }
+}
+
+impl Writer for Cursor {
+    fn write_all(&mut self, data: &[u8]) fails str {
+        if data.is_empty() {
+            return
+        }
+        if self.pos > self.data.len() {
+            let pad = self.pos - self.data.len()
+            self.data.reserve(pad + data.len())
+            let mut k = 0usize
+            while k < pad {
+                self.data.push(0u8)
+                k += 1
+            }
+        }
+        let mut i = 0usize
+        while i < data.len() {
+            let at = self.pos + i
+            if at < self.data.len() {
+                self.data[at] = data[i]
+            } else {
+                self.data.push(data[i])
+            }
+            i += 1
+        }
+        self.pos += data.len()
+    }
+
+    fn flush(&mut self) fails str {}
+}
+
+impl Seek for Cursor {
+    fn seek(&mut self, pos: SeekFrom) -> usize fails str {
+        let target: int = when pos {
+            Start(n) { n as int }
+            Current(delta) { (self.pos as int) + delta }
+            End(delta) { (self.data.len() as int) + delta }
+        }
+        if target < 0 {
+            fail f"invalid seek to negative position ({target})"
+        }
+        self.pos = target as usize
+        return self.pos
+    }
+}

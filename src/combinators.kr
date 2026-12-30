@@ -1,0 +1,292 @@
+/// Reader adapter that yields at most `limit` bytes from `inner`.
+pub struct LimitReader[R: Reader] {
+    inner: R
+    rem: usize
+    max_limit: usize
+
+    pub fn new(inner: R, limit: usize) -> LimitReader[R] {
+        return LimitReader(inner: inner, rem: limit, max_limit: limit)
+    }
+
+    pub fn remaining(&self) -> usize {
+        return self.rem
+    }
+
+    pub fn limit(&self) -> usize {
+        return self.max_limit
+    }
+
+    pub fn into_inner(self) -> R {
+        return self.inner
+    }
+}
+
+impl Reader for LimitReader[R: Reader] {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        if self.rem == 0 || max == 0 {
+            return 0
+        }
+        let want = max.min(self.rem)
+        let got = try self.inner.read(buf, want)
+        self.rem = got >= self.rem ? 0 : self.rem - got
+        return got
+    }
+}
+
+/// Wraps `reader` so at most `limit` bytes can be read from it.
+pub fn take[R: Reader](reader: R, limit: usize) -> LimitReader[R] {
+    return LimitReader.new(reader, limit)
+}
+
+/// Reader adapter that reads all bytes from `first`, then seamlessly continues with `second`.
+pub struct ChainReader[A: Reader, B: Reader] {
+    first: A
+    second: B
+    first_done: bool
+
+    pub fn new(first: A, second: B) -> ChainReader[A, B] {
+        return ChainReader(first: first, second: second, first_done: false)
+    }
+}
+
+impl Reader for ChainReader[A: Reader, B: Reader] {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        if max == 0 {
+            return 0
+        }
+        if !self.first_done {
+            let got = try self.first.read(buf, max)
+            if got > 0 {
+                return got
+            }
+            self.first_done = true
+        }
+        return try self.second.read(buf, max)
+    }
+}
+
+/// Chains two readers sequentially into one `Reader`.
+pub fn chain[A: Reader, B: Reader](first: A, second: B) -> ChainReader[A, B] {
+    return ChainReader.new(first, second)
+}
+
+/// Reader adapter that mirrors every byte read from `reader` into `writer`.
+pub struct TeeReader[R: Reader, W: Writer] {
+    reader: R
+    writer: W
+
+    pub fn new(reader: R, writer: W) -> TeeReader[R, W] {
+        return TeeReader(reader: reader, writer: writer)
+    }
+
+    pub fn writer(&self) -> &W from self {
+        return &self.writer
+    }
+
+    pub fn flush_writer(&mut self) fails str {
+        try self.writer.flush()
+    }
+
+    pub fn into_writer(self) -> W {
+        return self.writer
+    }
+}
+
+impl Reader for TeeReader[R: Reader, W: Writer] {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        let start = buf.len()
+        let got = try self.reader.read(buf, max)
+        if got > 0 {
+            let mut slice: [u8] = []
+            slice.reserve(got)
+            let mut i = 0usize
+            while i < got {
+                slice.push(buf[start + i])
+                i += 1
+            }
+            try self.writer.write_all(&slice)
+        }
+        return got
+    }
+}
+
+/// Wraps `reader` so all bytes read from it are simultaneously written to `writer`.
+pub fn tee[R: Reader, W: Writer](reader: R, writer: W) -> TeeReader[R, W] {
+    return TeeReader.new(reader, writer)
+}
+
+/// Writer that duplicates every write and flush across a list of writers.
+pub struct MultiWriter[W: Writer] {
+    writers: [W]
+
+    pub fn new(writers: [W]) -> MultiWriter[W] {
+        return MultiWriter(writers: writers)
+    }
+
+    pub fn add(&mut self from writer, writer: W) {
+        self.writers.push(writer)
+    }
+
+    pub fn len(&self) -> usize {
+        return self.writers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        return self.writers.is_empty()
+    }
+
+    pub fn into_writers(self) -> [W] {
+        return self.writers
+    }
+}
+
+impl Writer for MultiWriter[W: Writer] {
+    fn write_all(&mut self, data: &[u8]) fails str {
+        let mut i = 0usize
+        while i < self.writers.len() {
+            try self.writers[i].write_all(data)
+            i += 1
+        }
+    }
+
+    fn flush(&mut self) fails str {
+        let mut i = 0usize
+        while i < self.writers.len() {
+            try self.writers[i].flush()
+            i += 1
+        }
+    }
+}
+
+/// Reader wrapper that counts the total number of bytes read.
+pub struct CountingReader[R: Reader] {
+    inner: R
+    count: usize
+
+    pub fn new(inner: R) -> CountingReader[R] {
+        return CountingReader(inner: inner, count: 0)
+    }
+
+    pub fn bytes_read(&self) -> usize {
+        return self.count
+    }
+
+    pub fn into_inner(self) -> R {
+        return self.inner
+    }
+}
+
+impl Reader for CountingReader[R: Reader] {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        let got = try self.inner.read(buf, max)
+        self.count += got
+        return got
+    }
+}
+
+pub fn counting_reader[R: Reader](inner: R) -> CountingReader[R] {
+    return CountingReader.new(inner)
+}
+
+/// Writer wrapper that counts the total number of bytes written.
+pub struct CountingWriter[W: Writer] {
+    inner: W
+    count: usize
+
+    pub fn new(inner: W) -> CountingWriter[W] {
+        return CountingWriter(inner: inner, count: 0)
+    }
+
+    pub fn bytes_written(&self) -> usize {
+        return self.count
+    }
+
+    pub fn into_inner(self) -> W {
+        return self.inner
+    }
+}
+
+impl Writer for CountingWriter[W: Writer] {
+    fn write_all(&mut self, data: &[u8]) fails str {
+        try self.inner.write_all(data)
+        self.count += data.len()
+    }
+
+    fn flush(&mut self) fails str {
+        try self.inner.flush()
+    }
+}
+
+pub fn counting_writer[W: Writer](inner: W) -> CountingWriter[W] {
+    return CountingWriter.new(inner)
+}
+
+/// Writer that discards all written bytes while counting how many were discarded (`io.Discard`).
+pub struct DiscardWriter {
+    count: usize
+
+    pub fn new() -> DiscardWriter {
+        return DiscardWriter(count: 0)
+    }
+
+    pub fn bytes_discarded(&self) -> usize {
+        return self.count
+    }
+}
+
+impl Writer for DiscardWriter {
+    fn write_all(&mut self, data: &[u8]) fails str {
+        self.count += data.len()
+    }
+
+    fn flush(&mut self) fails str {}
+}
+
+pub fn discard() -> DiscardWriter {
+    return DiscardWriter.new()
+}
+
+/// Reader that is always immediately at EOF.
+pub struct EmptyReader {
+    pub fn new() -> EmptyReader {
+        return EmptyReader()
+    }
+}
+
+impl Reader for EmptyReader {
+    fn read(&mut self, _buf: &mut [u8], _max: usize) -> usize fails str {
+        return 0
+    }
+}
+
+pub fn empty() -> EmptyReader {
+    return EmptyReader.new()
+}
+
+/// Infinite reader that repeats a single byte value (pair with `io.take(io.repeat(b), n)`).
+pub struct RepeatReader {
+    byte: u8
+
+    pub fn new(byte: u8) -> RepeatReader {
+        return RepeatReader(byte: byte)
+    }
+}
+
+impl Reader for RepeatReader {
+    fn read(&mut self, buf: &mut [u8], max: usize) -> usize fails str {
+        if max == 0 {
+            return 0
+        }
+        buf.reserve(max)
+        let mut i = 0usize
+        while i < max {
+            buf.push(self.byte)
+            i += 1
+        }
+        return max
+    }
+}
+
+pub fn repeat(byte: u8) -> RepeatReader {
+    return RepeatReader.new(byte)
+}

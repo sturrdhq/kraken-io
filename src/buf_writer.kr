@@ -32,55 +32,53 @@ pub struct BufWriter[W: Writer] {
         return self.total_written
     }
 
-    /// Writes all bytes of `data`, flushing automatically whenever the buffer fills.
-    pub fn write_all(&mut self, data: &[u8]) fails str {
+    fn write_buffered(&mut self, data: &[u8]) fails str {
         if data.is_empty() {
             return
         }
         // Large write bypasses double-copy once existing buffer is flushed.
         if data.len() >= self.capacity {
-            try self.flush()
+            try self.flush_buffered()
             try self.inner.write_all(data)
             self.total_written += data.len()
             return
         }
         if self.buf.len() + data.len() > self.capacity {
-            try self.flush()
+            try self.flush_buffered()
         }
         for b in data {
             self.buf.push(b)
         }
         self.total_written += data.len()
         if self.buf.len() >= self.capacity {
-            try self.flush()
+            try self.flush_buffered()
         }
     }
 
     /// Writes UTF-8 text to the buffer.
     pub fn write_str(&mut self, text: &str) fails str {
-        try self.write_all(text.bytes())
+        try self.write_buffered(text.bytes())
     }
 
     /// Writes UTF-8 text followed by `\n`.
     pub fn write_line(&mut self, text: &str) fails str {
-        try self.write_all(text.bytes())
+        try self.write_buffered(text.bytes())
         try self.write_byte('\n')
     }
 
     /// Writes a single byte to the buffer.
     pub fn write_byte(&mut self, b: u8) fails str {
         if self.buf.len() >= self.capacity {
-            try self.flush()
+            try self.flush_buffered()
         }
         self.buf.push(b)
         self.total_written += 1
         if self.buf.len() >= self.capacity {
-            try self.flush()
+            try self.flush_buffered()
         }
     }
 
-    /// Flushes all buffered bytes to the underlying `Writer`.
-    pub fn flush(&mut self) fails str {
+    fn flush_buffered(&mut self) fails str {
         if !self.buf.is_empty() {
             try self.inner.write_all(&self.buf)
             self.buf.clear()
@@ -91,8 +89,18 @@ pub struct BufWriter[W: Writer] {
     /// Flushes all buffered bytes and returns the underlying `Writer`.
     pub fn into_inner(self) -> W fails str {
         let mut w = self
-        try w.flush()
+        try w.flush_buffered()
         return w.inner
+    }
+}
+
+impl Writer for BufWriter[W: Writer] {
+    fn write_all(&mut self, data: &[u8]) fails str {
+        try self.write_buffered(data)
+    }
+
+    fn flush(&mut self) fails str {
+        try self.flush_buffered()
     }
 }
 
