@@ -132,14 +132,7 @@ impl Reader for TeeReader[R: Reader, W: Writer] {
         let start = buf.len()
         let got = try self.reader.read(buf, max)
         if got > 0 {
-            let mut slice: [u8] = []
-            slice.reserve(got)
-            let mut i = 0usize
-            while i < got {
-                slice.push(buf[start + i])
-                i += 1
-            }
-            try self.writer.write_all(&slice)
+            try self.writer.write_all(buf[start..start + got])
         }
         return got
     }

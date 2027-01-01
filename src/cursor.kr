@@ -26,8 +26,7 @@ pub struct Cursor {
     /// Creates a `Cursor` initialized with the UTF-8 bytes of `text`, positioned at byte `0`.
     pub fn from_str(text: &str) -> Cursor {
         let mut out: [u8] = []
-        out.reserve(text.len())
-        for b in text.bytes() { out.push(b) }
+        out.extend(text.bytes())
         return Cursor(data: out, pos: 0)
     }
 
@@ -95,12 +94,7 @@ impl Reader for Cursor {
         }
         let avail = self.data.len() - self.pos
         let take = avail.min(max)
-        buf.reserve(take)
-        let mut i = 0usize
-        while i < take {
-            buf.push(self.data[self.pos + i])
-            i += 1
-        }
+        buf.extend(self.data[self.pos..self.pos + take])
         self.pos += take
         return take
     }
@@ -138,10 +132,13 @@ impl Writer for Cursor {
 
 impl Seek for Cursor {
     fn seek(&mut self, pos: SeekFrom) -> usize fails str {
-        let target: int = when pos {
+        let target = when pos {
             Start(n) { n as int }
-            Current(delta) { (self.pos as int) + delta }
-            End(delta) { (self.data.len() as int) + delta }
+            Current(delta) { (self.pos as int).checked_add(delta) else int.min }
+            End(delta) { (self.data.len() as int).checked_add(delta) else int.min }
+        }
+        if target == int.min {
+            fail str("invalid seek: the position is too far away")
         }
         if target < 0 {
             fail f"invalid seek to negative position ({target})"

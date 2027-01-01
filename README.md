@@ -34,3 +34,9 @@ fn main() fails str {
 
 - **Simple front door:** `io.open(path)` / `io.create(path)` / `io.append(path)` (all 64 KiB buffered), `io.lines(path, |line| ...)`, `io.read_lines(path)`, `io.write_lines(path, &lines)`, `io.from_text(s)`, `io.from_bytes(b)`, `io.buffer()`, `io.read_all(&mut r)`, `io.read_text(&mut r)`, and `io.copy(&mut a, &mut b)`.
 - **Full streaming toolkit:** `Reader`, `Writer`, `Seek` / `SeekFrom`, `Cursor`, `BufReader` (`peek`, `consume`, `skip_until`, `read_line_into`, zero-alloc `read_line_bytes_into`), `BufWriter`, `LimitReader` (`take`), `ChainReader` (`chain`), `TeeReader` (`tee`), `MultiWriter`, `CountingReader`, `CountingWriter`, `DiscardWriter` (`discard`), `EmptyReader` (`empty`), `RepeatReader` (`repeat`), and streaming big/little-endian integer I/O.
+
+**Call `flush` at the end of writing.** A `BufWriter` keeps the last bytes in its buffer, and they are lost without it. `io.write_lines` does it by itself.
+
+## License
+
+[MIT](LICENSE)

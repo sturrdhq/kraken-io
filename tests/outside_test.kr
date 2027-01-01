@@ -1,0 +1,39 @@
+import "io"
+import "std/fs"
+
+fn write_some(path: &str) fails str {
+    let mut w = try io.create(path)
+    try w.write_line("the last line")
+    try w.flush()
+}
+
+test "the last bytes get into the file" {
+    let path = "kraken_io_last_bytes.txt"
+    write_some(path) else err { assert(false, err) }
+    assert((fs.read_file(path) else "") == "the last line\n")
+    fs.remove(path) else _ {}
+}
+
+test "a wrong length doesn't reserve memory" {
+    let mut r = io.from_text("abc")
+    let _ = r.read_exact(3_000_000_000_000) else err { return }
+    assert(false)
+}
+
+test "a seek that is too far" {
+    let mut c = io.buffer()
+    let _ = c.seek(io.SeekFrom.Start(5)) else _ { 0 }
+    let _ = c.seek(io.SeekFrom.Current(int.max)) else _ { return }
+    assert(false)
+}
+
+test "a lone \\r at the end belongs to the last line" {
+    let mut r = io.from_text("one\r\ntwo\r")
+    assert(next_line(&mut r) == "one")
+    assert(next_line(&mut r) == "two\r")
+}
+
+fn next_line(r: &mut io.BufReader[io.BytesReader]) -> str {
+    let line = r.read_line() else err { return err }
+    return line else str("the end")
+}

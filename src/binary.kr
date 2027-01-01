@@ -12,7 +12,8 @@
 /// ```
 pub fn read_exact_from[R: Reader](r: &mut R, n: usize) -> [u8] fails str {
     let mut out: [u8] = []
-    out.reserve(n)
+    // `n` often comes from outside, as the length of a message. So the memory grows with what really arrives.
+    out.reserve(n.min(DEFAULT_BUF_SIZE))
     while out.len() < n {
         let need = n - out.len()
         let got = try r.read(&mut out, need)

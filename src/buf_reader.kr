@@ -131,14 +131,9 @@ pub struct BufReader[R: Reader] {
     pub fn skip_until(&mut self, delim: u8) -> usize fails str {
         let mut skipped = 0usize
         while true {
-            let mut i = self.pos
-            while i < self.buf.len() {
-                if self.buf[i] == delim {
-                    let count = (i - self.pos) + 1
-                    self.pos = i + 1
-                    return skipped + count
-                }
-                i += 1
+            if let at = self.buf[self.pos..].index_of(delim) {
+                self.pos += at + 1
+                return skipped + at + 1
             }
             let rem = self.buf.len() - self.pos
             skipped += rem
@@ -162,12 +157,7 @@ pub struct BufReader[R: Reader] {
         }
         let avail = self.buf.len() - self.pos
         let take = avail.min(max)
-        out.reserve(take)
-        let mut i = 0usize
-        while i < take {
-            out.push(self.buf[self.pos + i])
-            i += 1
-        }
+        out.extend(self.buf[self.pos..self.pos + take])
         self.pos += take
         return take
     }
@@ -175,7 +165,8 @@ pub struct BufReader[R: Reader] {
     /// Reads exactly `n` bytes, failing if EOF arrives early.
     pub fn read_exact(&mut self, n: usize) -> [u8] fails str {
         let mut out: [u8] = []
-        out.reserve(n)
+        // `n` often comes from outside, as the length of a message. So the memory grows with what really arrives.
+        out.reserve(n.min(DEFAULT_BUF_SIZE))
         while out.len() < n {
             let need = n - out.len()
             let got = try self.read(&mut out, need)
@@ -191,23 +182,14 @@ pub struct BufReader[R: Reader] {
     pub fn read_until_into(&mut self, delim: u8, dst: &mut [u8]) -> bool fails str {
         dst.clear()
         while true {
-            let mut i = self.pos
-            while i < self.buf.len() {
-                if self.buf[i] == delim {
-                    let count = (i - self.pos) + 1
-                    if dst.len() + count > self.max_line_bytes {
-                        fail f"line exceeds max_line_bytes ({self.max_line_bytes})"
-                    }
-                    dst.reserve(count)
-                    let mut k = self.pos
-                    while k <= i {
-                        dst.push(self.buf[k])
-                        k += 1
-                    }
-                    self.pos = i + 1
-                    return true
+            if let at = self.buf[self.pos..].index_of(delim) {
+                let count = at + 1
+                if dst.len() + count > self.max_line_bytes {
+                    fail f"line exceeds max_line_bytes ({self.max_line_bytes})"
                 }
-                i += 1
+                dst.extend(self.buf[self.pos..self.pos + count])
+                self.pos += count
+                return true
             }
 
             let rem = self.buf.len() - self.pos
@@ -215,12 +197,7 @@ pub struct BufReader[R: Reader] {
                 if dst.len() + rem > self.max_line_bytes {
                     fail f"line exceeds max_line_bytes ({self.max_line_bytes})"
                 }
-                dst.reserve(rem)
-                let mut k = self.pos
-                while k < self.buf.len() {
-                    dst.push(self.buf[k])
-                    k += 1
-                }
+                dst.extend(self.buf[self.pos..])
                 self.pos = self.buf.len()
             }
 
@@ -249,11 +226,10 @@ pub struct BufReader[R: Reader] {
         if !ok {
             return false
         }
-        if !dst.is_empty() && dst[dst.len() - 1] == '\n' {
+        // A `\r` only belongs to the end of the line if a `\n` comes after it.
+        if dst.ends_with("\n") {
             let _ = dst.pop()
-        }
-        if !dst.is_empty() && dst[dst.len() - 1] == '\r' {
-            let _ = dst.pop()
+            if dst.ends_with("\r") { let _ = dst.pop() }
         }
         if dst.text().is_none() {
             fail str("line is not valid UTF-8")

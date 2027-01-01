@@ -193,10 +193,7 @@ pub struct BytesReader {
     /// Creates a `BytesReader` initialized with the UTF-8 bytes of `text`.
     pub fn from_str(text: &str) -> BytesReader {
         let mut out: [u8] = []
-        out.reserve(text.len())
-        for b in text.bytes() {
-            out.push(b)
-        }
+        out.extend(text.bytes())
         return BytesReader(data: out, pos: 0)
     }
 
@@ -228,12 +225,7 @@ impl Reader for BytesReader {
         }
         let avail = self.data.len() - self.pos
         let take = avail.min(max)
-        buf.reserve(take)
-        let mut i = 0usize
-        while i < take {
-            buf.push(self.data[self.pos + i])
-            i += 1
-        }
+        buf.extend(self.data[self.pos..self.pos + take])
         self.pos += take
         return take
     }
@@ -299,10 +291,7 @@ pub struct BytesWriter {
 
 impl Writer for BytesWriter {
     fn write_all(&mut self, data: &[u8]) fails str {
-        self.data.reserve(data.len())
-        for b in data {
-            self.data.push(b)
-        }
+        self.data.extend(data)
     }
 
     fn flush(&mut self) fails str {}

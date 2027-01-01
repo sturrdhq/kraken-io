@@ -2,7 +2,7 @@ import "std/fs"
 import "std/net"
 
 /// Buffered writer over any `Writer`, coalescing many small writes into large 64 KiB flushes.
-/// Call `try writer.flush()` before dropping to ensure all buffered bytes are written.
+/// **Call `try writer.flush()` at the end.** Otherwise, what is still in the buffer is lost without an error.
 ///
 /// ```kraken
 /// import "io"
@@ -55,9 +55,7 @@ pub struct BufWriter[W: Writer] {
         if self.buf.len() + data.len() > self.capacity {
             try self.flush_buffered()
         }
-        for b in data {
-            self.buf.push(b)
-        }
+        self.buf.extend(data)
         self.total_written += data.len()
         if self.buf.len() >= self.capacity {
             try self.flush_buffered()
