@@ -42,8 +42,11 @@ pub fn copy_limit[R: Reader, W: Writer](
         if got == 0 {
             break
         }
+        // A reader can give more than it was asked for. The limit still holds.
+        let kept = got.min(want)
+        chunk.truncate(kept)
         try dst.write_all(&chunk)
-        total += got
+        total += kept
     }
     try dst.flush()
     return total

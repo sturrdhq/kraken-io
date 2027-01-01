@@ -38,10 +38,14 @@ impl Reader for LimitReader[R: Reader] {
         if self.rem == 0 || max == 0 {
             return 0
         }
+        let start = buf.len()
         let want = max.min(self.rem)
         let got = try self.inner.read(buf, want)
-        self.rem = got >= self.rem ? 0 : self.rem - got
-        return got
+        // A reader can give more than it was asked for. The limit still holds.
+        let kept = got.min(want)
+        if kept < got { buf.truncate(start + kept) }
+        self.rem -= kept
+        return kept
     }
 }
 

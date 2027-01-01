@@ -33,6 +33,54 @@ test "a lone \\r at the end belongs to the last line" {
     assert(next_line(&mut r) == "two\r")
 }
 
+/// Ignores `max` and gives everything at once.
+struct Greedy {
+    data: [u8]
+    done: bool
+}
+
+impl io.Reader for Greedy {
+    fn read(&mut self, buf: &mut [u8], _max: usize) -> usize fails str {
+        if self.done { return 0 }
+        self.done = true
+        buf.extend(&self.data)
+        return self.data.len()
+    }
+}
+
+fn greedy() -> Greedy {
+    let mut data: [u8] = []
+    data.extend("0123456789".bytes())
+    return Greedy(data: data, done: false)
+}
+
+test "a limit holds with a reader that gives more than asked for" {
+    let mut out = io.BytesWriter.new()
+    let mut src = greedy()
+    assert((io.copy_limit(&mut src, &mut out, 4) else 0) == 4)
+    assert((out.to_str() else "") == "0123")
+    let mut limited = io.take(greedy(), 4)
+    let got = io.read_all(&mut limited) else err {
+        assert(false, err)
+        return
+    }
+    assert(got.len() == 4 && limited.remaining() == 0)
+}
+
+test "a cursor overwrites and appends in one write" {
+    let mut c = io.Cursor.from_str("hello")
+    let _ = c.seek(io.SeekFrom.End(-2)) else 0
+    c.write_all("LO, world".bytes()) else err { assert(false, err) }
+    c.write_all("!".bytes()) else err { assert(false, err) }
+    assert((c.to_str() else "") == "helLO, world!")
+    let _ = c.seek(io.SeekFrom.Start(15)) else 0
+    c.write_all("x".bytes()) else err { assert(false, err) }
+    assert(c.len() == 16 && c.bytes()[13] == 0u8 && c.bytes()[15] == 'x')
+    let _ = c.seek(io.SeekFrom.Start(1)) else 0
+    c.write_all("EL".bytes()) else err { assert(false, err) }
+    assert(c.len() == 16 && c.bytes()[1] == 'E' && c.bytes()[3] == 'L')
+}
+
 fn next_line(r: &mut io.BufReader[io.BytesReader]) -> str {
     let line = r.read_line() else err { return err }
     return line else str("the end")

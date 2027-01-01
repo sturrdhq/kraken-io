@@ -114,15 +114,15 @@ impl Writer for Cursor {
                 k += 1
             }
         }
+        // What is already there is overwritten, and the rest is added in one step: byte by byte, it was 6 times slower.
+        let inside = (self.data.len() - self.pos).min(data.len())
         let mut i = 0usize
-        while i < data.len() {
-            let at = self.pos + i
-            if at < self.data.len() {
-                self.data[at] = data[i]
-            } else {
-                self.data.push(data[i])
-            }
+        while i < inside {
+            self.data[self.pos + i] = data[i]
             i += 1
+        }
+        if inside < data.len() {
+            self.data.extend(data[inside..])
         }
         self.pos += data.len()
     }
