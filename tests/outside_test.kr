@@ -16,13 +16,13 @@ test "the last bytes get into the file" {
 
 test "a wrong length doesn't reserve memory" {
     let mut r = io.from_text("abc")
-    let _ = r.read_exact(3_000_000_000_000) else err { return }
+    let _ = r.read_exact(3_000_000_000_000) else _ { return }
     assert(false)
 }
 
 test "a seek that is too far" {
     let mut c = io.buffer()
-    let _ = c.seek(io.SeekFrom.Start(5)) else _ { 0 }
+    let _ = c.seek(io.SeekFrom.Start(5)) else 0
     let _ = c.seek(io.SeekFrom.Current(int.max)) else _ { return }
     assert(false)
 }

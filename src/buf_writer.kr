@@ -36,7 +36,8 @@ pub struct BufWriter[W: Writer] {
         return self.buf.len()
     }
 
-    /// Total bytes written through this `BufWriter` (including buffered bytes).
+    /// Total bytes written through this `BufWriter` (including buffered bytes). They have all arrived only after a
+    /// `flush` without an error.
     pub fn bytes_written(&self) -> usize {
         return self.total_written
     }
